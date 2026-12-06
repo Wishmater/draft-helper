@@ -10,7 +10,8 @@ shared OpenDota provider cache. This build contains the SvelteKit application
 shell, the Tailwind design tokens, the normalized domain types, a tested HTML
 parser for public GGD2L player, team, and match pages, a versioned local workspace
 schema, a typed OpenDota client with validation/timeouts/rate-limit handling, and
-a Neon Postgres + Drizzle cache for player history and hero constants.
+a PostgreSQL + Drizzle cache for player history and hero constants. Local
+development uses persistent PGlite; Vercel uses Neon.
 
 The home page remains a no-login manual workspace: rosters and positions, ordered
 pick pools, exclusions, opponent scouting, danger bans, manual protect bans,
@@ -32,38 +33,55 @@ without Nix.
 
 ## Configuration
 
-Copy `.env.example` to `.env` and fill in the server-only value:
+The provider cache has an explicit backend:
 
-- `DATABASE_URL` — Neon Postgres connection string. Use the pooled connection
-  string and keep `sslmode=require`. Never expose it through a `PUBLIC_` variable.
+- Outside Vercel the default is `pglite`, persisted at
+  `.cache/draft-helper/pglite` (gitignored). Override the directory with
+  `PGLITE_DATA_DIR`.
+- On Vercel the default is `neon` and requires `DATABASE_URL`.
+- `PROVIDER_CACHE_BACKEND` can explicitly select `pglite`, `neon`, or `memory`.
+  `memory` is process-local and intended only for tests or short-lived local use.
 
-The manual workspace does not read `DATABASE_URL` and does not call OpenDota. If
-the variable is omitted, the provider uses a process-local memory cache so local
-development and tests still work; that fallback is not shared across serverless
-instances, so deployed environments should set `DATABASE_URL`.
+`DATABASE_URL` is server-only. Use the pooled Neon connection string and keep
+`sslmode=require`; never expose it through a `PUBLIC_` variable. Selecting Neon
+without `DATABASE_URL` fails with a clear configuration error. PGlite is rejected
+on Vercel because the deployed filesystem is not persistent.
+
+The manual workspace does not read the cache backend or call OpenDota, so it keeps
+working without PGlite files, a database, or provider credentials.
 
 ## Database setup and migrations
 
-1. Create a Neon project and database (or use an existing Postgres database).
-2. Put its pooled connection string in `DATABASE_URL`.
-3. Apply the committed migrations:
+Local development uses PGlite and needs no hosted credentials:
 
-   ```sh
-   DATABASE_URL=postgresql://... npm run db:migrate
-   ```
+```sh
+npm run db:migrate
+```
 
-   If the variable is already exported or present in `.env` for your shell, plain
-   `npm run db:migrate` is enough.
+This creates the gitignored PGlite data directory and applies the committed SQL
+migrations from `drizzle/` to the same PostgreSQL schema and cache queries used in
+production.
 
-4. After changing `src/lib/server/storage/db/schema.ts`, generate a migration and
-   commit both the SQL file and its metadata:
+Online Neon uses the same migrations with the explicit Neon backend:
 
-   ```sh
-   npm run db:generate
-   ```
+```sh
+PROVIDER_CACHE_BACKEND=neon DATABASE_URL=postgresql://... npm run db:migrate
+```
+
+Create the Neon project/database separately, set its pooled connection string as
+`DATABASE_URL` in the deployed environment, and run the migration command from a
+trusted local shell or CI. The app does not run migrations during the production
+build.
+
+After changing `src/lib/server/storage/db/schema.ts`, generate a migration and
+commit both the SQL file and its metadata:
+
+```sh
+npm run db:generate
+```
 
 Migrations live in `drizzle/`, configuration lives in `drizzle.config.ts`, and the
-shared cache table is `provider_cache`.
+shared cache table is `provider_cache`. The memory backend has no migrations.
 
 ## Provider cache and OpenDota
 
@@ -88,7 +106,7 @@ npm run format       # write Prettier formatting
 npm test             # Vitest (single run)
 npm run build        # production build with the Vercel adapter
 npm run db:generate  # generate a Drizzle migration from schema.ts
-npm run db:migrate   # apply committed migrations to DATABASE_URL
+npm run db:migrate   # apply migrations to PGlite locally or Neon when selected
 ```
 
 ## Stack
@@ -96,7 +114,8 @@ npm run db:migrate   # apply committed migrations to DATABASE_URL
 - SvelteKit + TypeScript
 - Tailwind CSS v4, with self-hosted Oswald display headings
 - `@sveltejs/adapter-vercel`
-- Neon Postgres, Drizzle ORM, and Drizzle Kit
+- Neon Postgres for deployment, PGlite for local persistence
+- Drizzle ORM, Drizzle Kit, and the same PostgreSQL schema/migrations for both
 - Vitest, ESLint, and Prettier
 
 ## Layout
@@ -110,7 +129,7 @@ npm run db:migrate   # apply committed migrations to DATABASE_URL
 - `src/lib/storage/local/` — versioned anonymous workspace serialization and `localStorage`
 - `src/lib/server/providers/ggd2l/` — provider interface, public-page parsers, and fixtures
 - `src/lib/server/providers/opendota/` — typed client, validation, and history normalization
-- `src/lib/server/storage/db/` — Drizzle schema, Neon connection, cache store, and cache policy
+- `src/lib/server/storage/db/` — Drizzle schema, PGlite/Neon connections, backend selection, cache store, and cache policy
 - `drizzle/` — committed SQL migrations and Drizzle metadata
 - `src/lib/` — app metadata
 - `nix/` — development shell

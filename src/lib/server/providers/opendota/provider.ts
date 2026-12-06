@@ -10,7 +10,9 @@
 import { getOrFetch } from '../../storage/db/cache';
 import { createDatabaseCacheStore, createMemoryCacheStore } from '../../storage/db/cache-store';
 import type { ProviderCacheStore } from '../../storage/db/cache-store';
-import { getDatabase } from '../../storage/db/client';
+import { resolveProviderCacheConfig } from '../../storage/db/backend';
+import { getNeonDatabase } from '../../storage/db/client';
+import { closePgliteDatabaseForTests, getPgliteDatabase } from '../../storage/db/pglite';
 import { DEFAULT_MATCH_LIMIT, MAX_MATCH_LIMIT, OpenDotaClient } from './client';
 import { OpenDotaError } from './errors';
 import { normalizePlayerHeroHistory, type PlayerHeroHistoryResult } from './history';
@@ -109,33 +111,43 @@ export class DefaultOpenDotaProvider implements OpenDotaProvider {
 	}
 }
 
-let sharedProvider: OpenDotaProvider | undefined;
-let sharedMemoryCache: ProviderCacheStore | undefined;
+let sharedProvider: Promise<OpenDotaProvider> | undefined;
 
 /**
- * Process-wide provider. Uses Neon when `DATABASE_URL` is set, otherwise a
- * process-local memory cache so local development works without a database.
+ * Process-wide provider. Local development uses persistent PGlite by default;
+ * Vercel uses Neon and requires `DATABASE_URL`. The backend can be overridden
+ * with `PROVIDER_CACHE_BACKEND`.
  */
-export function getOpenDotaProvider(): OpenDotaProvider {
-	if (sharedProvider) return sharedProvider;
-
-	const db = getDatabase();
-	sharedProvider = db
-		? new DefaultOpenDotaProvider({ cache: createDatabaseCacheStore(db) })
-		: new DefaultOpenDotaProvider({ cache: getSharedMemoryCache() });
-
+export function getOpenDotaProvider(): Promise<OpenDotaProvider> {
+	sharedProvider ??= createProviderFromEnvironment().catch((error: unknown) => {
+		sharedProvider = undefined;
+		throw error;
+	});
 	return sharedProvider;
 }
 
-/** Test helper; also useful if a server process changes environment in tests. */
-export function resetOpenDotaProviderForTests(): void {
+/** Test helper; also closes the process-wide PGlite connection. */
+export async function resetOpenDotaProviderForTests(): Promise<void> {
+	const pending = sharedProvider;
 	sharedProvider = undefined;
-	sharedMemoryCache = undefined;
+	await pending?.catch(() => undefined);
+	await closePgliteDatabaseForTests();
 }
 
-function getSharedMemoryCache(): ProviderCacheStore {
-	sharedMemoryCache ??= createMemoryCacheStore();
-	return sharedMemoryCache;
+async function createProviderFromEnvironment(): Promise<OpenDotaProvider> {
+	const config = resolveProviderCacheConfig();
+
+	if (config.backend === 'pglite') {
+		const db = await getPgliteDatabase(config.dataDir);
+		return new DefaultOpenDotaProvider({ cache: createDatabaseCacheStore(db) });
+	}
+
+	if (config.backend === 'neon') {
+		const db = getNeonDatabase(config.databaseUrl);
+		return new DefaultOpenDotaProvider({ cache: createDatabaseCacheStore(db) });
+	}
+
+	return new DefaultOpenDotaProvider({ cache: createMemoryCacheStore() });
 }
 
 function assertAccountId(accountId: number): void {

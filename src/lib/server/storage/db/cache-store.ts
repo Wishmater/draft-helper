@@ -1,16 +1,22 @@
 /**
  * Two implementations of the narrow cache store contract:
  *
- * - Neon/Drizzle for production and any environment with `DATABASE_URL`.
- * - An in-memory map for tests and database-less development.
+ * - Postgres/Drizzle for PGlite locally and Neon in deployed environments.
+ * - An in-memory map for tests and an explicit non-persistent fallback.
  *
- * The rest of the provider only sees `ProviderCacheStore`, so cache behavior is
- * identical in both cases and can be tested without a live database.
+ * PGlite and Neon share the same schema and query builder code; only their
+ * connection modules differ. The rest of the provider only sees
+ * `ProviderCacheStore`, so cache behavior is identical and can be tested
+ * without a live hosted database.
  */
 
 import { eq } from 'drizzle-orm';
-import type { ProviderDatabase } from './client';
+import type { NeonProviderDatabase } from './client';
+import type { PgliteProviderDatabase } from './pglite';
 import { PROVIDER_CACHE_SCHEMA_VERSION, providerCache } from './schema';
+
+/** Both connections expose the same Drizzle Postgres query builder surface. */
+export type ProviderDatabase = NeonProviderDatabase | PgliteProviderDatabase;
 
 export interface ProviderCacheEntry<T = unknown> {
 	key: string;

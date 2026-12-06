@@ -9,6 +9,9 @@ node_modules
 /.svelte-kit
 /build
 
+# Local provider cache (PGlite)
+/.cache/
+
 # OpenCode (holds local absolute paths)
 opencode.json
 
