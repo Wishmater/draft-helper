@@ -9,6 +9,9 @@ node_modules
 /.svelte-kit
 /build
 
+# OpenCode (holds local absolute paths)
+opencode.json
+
 # OS
 .DS_Store
 Thumbs.db
