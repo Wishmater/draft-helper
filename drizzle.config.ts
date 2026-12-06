@@ -1,5 +1,6 @@
 import { defineConfig } from 'drizzle-kit';
 import { resolveProviderCacheConfig } from './src/lib/server/storage/db/backend';
+import { preparePgliteDataDir } from './src/lib/server/storage/db/pglite';
 
 const base = {
 	schema: './src/lib/server/storage/db/schema.ts',
@@ -11,12 +12,16 @@ const base = {
 
 const cache = resolveProviderCacheConfig(process.env);
 
+function pgliteConfig(dataDir: string) {
+	return defineConfig({
+		...base,
+		driver: 'pglite',
+		dbCredentials: { url: preparePgliteDataDir(dataDir) }
+	});
+}
+
 export default cache.backend === 'pglite'
-	? defineConfig({
-			...base,
-			driver: 'pglite',
-			dbCredentials: { url: cache.dataDir }
-		})
+	? pgliteConfig(cache.dataDir)
 	: cache.backend === 'neon'
 		? defineConfig({
 				...base,

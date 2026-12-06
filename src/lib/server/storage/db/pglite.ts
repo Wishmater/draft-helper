@@ -22,13 +22,22 @@ interface CachedPgliteDatabase {
 
 let cached: CachedPgliteDatabase | undefined;
 
-export async function getPgliteDatabase(dataDir: string): Promise<PgliteProviderDatabase> {
+/**
+ * PGlite 0.6.x creates only the final data directory, so create the parent
+ * chain that its non-recursive mkdir needs. Call this before constructing PGlite
+ * from either the application connection or the migration CLI.
+ */
+export function preparePgliteDataDir(dataDir: string): string {
 	const resolvedDataDir = resolve(dataDir);
+	mkdirSync(dirname(resolvedDataDir), { recursive: true });
+	return resolvedDataDir;
+}
+
+export async function getPgliteDatabase(dataDir: string): Promise<PgliteProviderDatabase> {
+	const resolvedDataDir = preparePgliteDataDir(dataDir);
 	if (cached?.dataDir === resolvedDataDir) return cached.db;
 
 	if (cached) await closePgliteDatabaseForTests();
-
-	mkdirSync(dirname(resolvedDataDir), { recursive: true });
 
 	const [{ PGlite: PGliteClient }, { drizzle }] = await Promise.all([
 		import('@electric-sql/pglite'),
