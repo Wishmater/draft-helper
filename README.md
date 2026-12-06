@@ -5,11 +5,12 @@ architecture plan lives in [plan.md](https://github.com/Wishmater/draft-helper/b
 
 ## Status
 
-Foundation and GGD2L parser spike. This build contains the SvelteKit
-application shell, the Tailwind design tokens, a responsive placeholder page, the
-normalized domain types, and a tested HTML parser for public GGD2L player, team,
-and match pages. Live provider clients, persistence, and the recommendation engine
-are intentionally not included yet.
+Foundation, GGD2L parser spike, and manual workspace persistence. This build
+contains the SvelteKit application shell, the Tailwind design tokens, a responsive
+placeholder page, the normalized domain types, a tested HTML parser for public GGD2L
+player, team, and match pages, and a versioned local workspace schema with pure
+manual preference and counter resolution. Live provider clients, the report UI, and
+data-assisted recommendations are intentionally not included yet.
 
 ## Development
 
@@ -44,7 +45,9 @@ npm run build    # production build with the Vercel adapter
 ## Layout
 
 - `src/routes/` — layout, global tokens, and the placeholder home page
-- `src/lib/domain/` — normalized player, team, series, match, and hero-stat types
+- `src/lib/domain/` — normalized provider types and the persisted workspace schema
+- `src/lib/recommendations/` — pure manual preference and counter resolution
+- `src/lib/storage/local/` — versioned anonymous workspace serialization and `localStorage`
 - `src/lib/server/providers/ggd2l/` — provider interface, public-page parsers, and fixtures
-- `src/lib/` — app metadata and future recommendation and storage modules
+- `src/lib/` — app metadata
 - `nix/` — development shell

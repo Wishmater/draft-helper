@@ -1,0 +1,555 @@
+/**
+ * Pure workspace serialization, validation, and migration.
+ *
+ * This module never touches `localStorage`, so it can run in Node tests and on
+ * the server. The browser adapter lives in `storage.ts`.
+ */
+
+import type { SeriesStatus } from '../../domain/types';
+import type {
+	CounterOverride,
+	CounterRule,
+	DraftPosition,
+	PickPreference,
+	PreferenceSource,
+	Workspace,
+	WorkspacePlayer,
+	WorkspaceSeries,
+	WorkspaceTeam
+} from '../../domain/workspace';
+
+export const WORKSPACE_SCHEMA_VERSION = 1;
+
+export interface WorkspaceParseSuccess {
+	ok: true;
+	workspace: Workspace;
+	warnings: string[];
+	migratedFrom?: number;
+}
+
+export interface WorkspaceParseFailure {
+	ok: false;
+	warnings: string[];
+}
+
+export type WorkspaceParseResult = WorkspaceParseSuccess | WorkspaceParseFailure;
+
+export interface WorkspaceCreateOptions {
+	id?: string;
+	name?: string;
+	now?: Date | string;
+}
+
+export interface WorkspaceParseOptions {
+	now?: Date | string;
+}
+
+const PREFERENCE_SOURCES: readonly PreferenceSource[] = ['manual', 'league', 'pub'];
+const DRAFT_POSITIONS: readonly DraftPosition[] = [1, 2, 3, 4, 5];
+const SERIES_STATUSES: readonly SeriesStatus[] = ['upcoming', 'completed', 'live', 'unknown'];
+
+type MigrationContext = { now: string };
+
+type WorkspaceMigration = (
+	raw: Record<string, unknown>,
+	context: MigrationContext,
+	warnings: string[]
+) => Record<string, unknown>;
+
+/**
+ * Schema 0 is the unversioned draft shape used before persistence was
+ * formalized: preferences and counter rules may exist, but there is no schema
+ * version, override list, or workspace metadata. Migration keeps those records
+ * and fills the missing fields before normal validation.
+ */
+const MIGRATIONS: Record<number, WorkspaceMigration> = {
+	0: migrateUnversionedWorkspace
+};
+
+export function createEmptyWorkspace(options: WorkspaceCreateOptions = {}): Workspace {
+	const now = toIsoString(options.now);
+	const id = options.id ?? createId('workspace');
+
+	return {
+		schemaVersion: WORKSPACE_SCHEMA_VERSION,
+		id,
+		name: options.name ?? 'Untitled workspace',
+		createdAt: now,
+		updatedAt: now,
+		players: [],
+		preferences: [],
+		counterRules: [],
+		counterOverrides: []
+	};
+}
+
+export function serializeWorkspace(workspace: Workspace): string {
+	return JSON.stringify(workspace);
+}
+
+export function parseStoredWorkspace(
+	serialized: string | null | undefined,
+	options: WorkspaceParseOptions = {}
+): WorkspaceParseResult {
+	if (serialized === null || serialized === undefined || serialized.trim() === '') {
+		return { ok: false, warnings: ['No workspace data was found.'] };
+	}
+
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(serialized);
+	} catch {
+		return { ok: false, warnings: ['Workspace data is not valid JSON.'] };
+	}
+
+	if (!isRecord(parsed)) {
+		return { ok: false, warnings: ['Workspace data must be a JSON object.'] };
+	}
+
+	const rawVersion = parsed.schemaVersion;
+	let version: number;
+	if (rawVersion === undefined) {
+		version = 0;
+	} else if (typeof rawVersion === 'number' && Number.isInteger(rawVersion) && rawVersion >= 0) {
+		version = rawVersion;
+	} else {
+		return { ok: false, warnings: ['Workspace schema version is invalid.'] };
+	}
+
+	if (version > WORKSPACE_SCHEMA_VERSION) {
+		return {
+			ok: false,
+			warnings: [
+				`Workspace schema version ${version} is newer than this app supports (${WORKSPACE_SCHEMA_VERSION}).`
+			]
+		};
+	}
+
+	const warnings: string[] = [];
+	const migratedFrom = version < WORKSPACE_SCHEMA_VERSION ? version : undefined;
+	const context: MigrationContext = { now: toIsoString(options.now) };
+	let migrated: Record<string, unknown> = parsed;
+
+	while (version < WORKSPACE_SCHEMA_VERSION) {
+		const migration = MIGRATIONS[version];
+		if (!migration) {
+			return {
+				ok: false,
+				warnings: [...warnings, `No migration exists from workspace schema version ${version}.`]
+			};
+		}
+
+		migrated = migration(migrated, context, warnings);
+		version += 1;
+	}
+
+	migrated.schemaVersion = WORKSPACE_SCHEMA_VERSION;
+	const workspace = normalizeWorkspace(migrated, context, warnings);
+
+	return { ok: true, workspace, warnings, migratedFrom };
+}
+
+function migrateUnversionedWorkspace(
+	raw: Record<string, unknown>,
+	context: MigrationContext,
+	warnings: string[]
+): Record<string, unknown> {
+	warnings.push('Migrated an unversioned workspace to schema version 1.');
+
+	return {
+		...raw,
+		schemaVersion: 1,
+		id: asNonEmptyString(raw.id) ?? 'workspace',
+		name: asNonEmptyString(raw.name) ?? 'Recovered workspace',
+		createdAt: asNonEmptyString(raw.createdAt) ?? context.now,
+		updatedAt: asNonEmptyString(raw.updatedAt) ?? context.now,
+		players: Array.isArray(raw.players) ? raw.players : [],
+		preferences: migrateLegacyPreferences(raw.preferences),
+		counterRules: migrateLegacyCounterRules(raw.counterRules),
+		counterOverrides: Array.isArray(raw.counterOverrides) ? raw.counterOverrides : []
+	};
+}
+
+function migrateLegacyPreferences(value: unknown): unknown[] {
+	if (!Array.isArray(value)) return [];
+
+	const entries: unknown[] = value;
+	return entries.map((entry, index) => {
+		if (!isRecord(entry)) return entry;
+
+		return {
+			...entry,
+			id: asNonEmptyString(entry.id) ?? `preference-${index}`,
+			source: asPreferenceSource(entry.source) ?? 'manual',
+			order: typeof entry.order === 'number' && Number.isFinite(entry.order) ? entry.order : index
+		};
+	});
+}
+
+function migrateLegacyCounterRules(value: unknown): unknown[] {
+	if (!Array.isArray(value)) return [];
+
+	const entries: unknown[] = value;
+	return entries.map((entry, index) => {
+		if (!isRecord(entry)) return entry;
+
+		return {
+			...entry,
+			id: asNonEmptyString(entry.id) ?? `counter-rule-${index}`,
+			order: typeof entry.order === 'number' && Number.isFinite(entry.order) ? entry.order : index
+		};
+	});
+}
+
+function normalizeWorkspace(
+	raw: Record<string, unknown>,
+	context: MigrationContext,
+	warnings: string[]
+): Workspace {
+	const workspace: Workspace = {
+		schemaVersion: WORKSPACE_SCHEMA_VERSION,
+		id: asNonEmptyString(raw.id) ?? 'workspace',
+		name: asNonEmptyString(raw.name) ?? 'Untitled workspace',
+		createdAt: asNonEmptyString(raw.createdAt) ?? context.now,
+		updatedAt: asNonEmptyString(raw.updatedAt) ?? context.now,
+		players: normalizeCollection(raw.players, 'players', warnings, normalizePlayer),
+		preferences: normalizeCollection(raw.preferences, 'preferences', warnings, normalizePreference),
+		counterRules: normalizeCollection(
+			raw.counterRules,
+			'counterRules',
+			warnings,
+			normalizeCounterRule
+		),
+		counterOverrides: normalizeCollection(
+			raw.counterOverrides,
+			'counterOverrides',
+			warnings,
+			normalizeCounterOverride
+		)
+	};
+
+	const ourTeam = normalizeTeam(raw.ourTeam, 'ourTeam', warnings);
+	if (ourTeam) workspace.ourTeam = ourTeam;
+
+	const opponentTeam = normalizeTeam(raw.opponentTeam, 'opponentTeam', warnings);
+	if (opponentTeam) workspace.opponentTeam = opponentTeam;
+
+	const nextSeries = normalizeSeries(raw.nextSeries, warnings);
+	if (nextSeries) workspace.nextSeries = nextSeries;
+
+	return workspace;
+}
+
+function normalizeCollection<T>(
+	value: unknown,
+	label: string,
+	warnings: string[],
+	normalize: (entry: unknown, index: number, warnings: string[]) => T | null
+): T[] {
+	if (value === undefined) return [];
+
+	if (!Array.isArray(value)) {
+		warnings.push(`${label} was not an array; using an empty list.`);
+		return [];
+	}
+
+	const entries: T[] = [];
+	value.forEach((entry, index) => {
+		const normalized = normalize(entry, index, warnings);
+		if (normalized) entries.push(normalized);
+	});
+
+	return entries;
+}
+
+function normalizePlayer(
+	value: unknown,
+	index: number,
+	warnings: string[]
+): WorkspacePlayer | null {
+	if (!isRecord(value)) {
+		warnings.push(`players[${index}] was not an object and was dropped.`);
+		return null;
+	}
+
+	const id = asNonEmptyString(value.id);
+	const name = asNonEmptyString(value.name);
+	const side = value.side === 'us' || value.side === 'opponent' ? value.side : undefined;
+
+	if (!id || !name || !side) {
+		warnings.push(`players[${index}] is missing a valid id, name, or side and was dropped.`);
+		return null;
+	}
+
+	const player: WorkspacePlayer = { id, name, side };
+	assignPosition(value.position, `players[${index}].position`, warnings, (position) => {
+		player.position = position;
+	});
+	assignOptionalString(value.ggd2lPlayerId, (text) => {
+		player.ggd2lPlayerId = text;
+	});
+	assignOpenDotaId(
+		value.openDotaAccountId,
+		`players[${index}].openDotaAccountId`,
+		warnings,
+		(id) => {
+			player.openDotaAccountId = id;
+		}
+	);
+	assignOptionalString(value.note, (text) => {
+		player.note = text;
+	});
+
+	return player;
+}
+
+function normalizePreference(
+	value: unknown,
+	index: number,
+	warnings: string[]
+): PickPreference | null {
+	if (!isRecord(value)) {
+		warnings.push(`preferences[${index}] was not an object and was dropped.`);
+		return null;
+	}
+
+	const id = asNonEmptyString(value.id);
+	const playerId = asNonEmptyString(value.playerId);
+	const position = asDraftPosition(value.position);
+	const heroId = asNonNegativeInteger(value.heroId);
+	const order = asFiniteNumber(value.order);
+	const source = asPreferenceSource(value.source);
+
+	if (!id || !playerId || position === undefined || heroId === undefined || !source) {
+		warnings.push(
+			`preferences[${index}] is missing a valid id, player, position, hero, or source and was dropped.`
+		);
+		return null;
+	}
+
+	if (order === undefined) {
+		warnings.push(`preferences[${index}] has an invalid order and was dropped.`);
+		return null;
+	}
+
+	const preference: PickPreference = { id, playerId, position, heroId, order, source };
+	assignOptionalString(value.heroName, (text) => {
+		preference.heroName = text;
+	});
+	assignOptionalString(value.note, (text) => {
+		preference.note = text;
+	});
+	if (value.excluded !== undefined) {
+		if (typeof value.excluded === 'boolean') {
+			preference.excluded = value.excluded;
+		} else {
+			warnings.push(`preferences[${index}].excluded was not a boolean and was ignored.`);
+		}
+	}
+
+	return preference;
+}
+
+function normalizeCounterRule(
+	value: unknown,
+	index: number,
+	warnings: string[]
+): CounterRule | null {
+	if (!isRecord(value)) {
+		warnings.push(`counterRules[${index}] was not an object and was dropped.`);
+		return null;
+	}
+
+	const id = asNonEmptyString(value.id);
+	const plannedHeroId = asNonNegativeInteger(value.plannedHeroId);
+	const enemyHeroId = asNonNegativeInteger(value.enemyHeroId);
+	const order = asFiniteNumber(value.order);
+
+	if (!id || plannedHeroId === undefined || enemyHeroId === undefined || order === undefined) {
+		warnings.push(
+			`counterRules[${index}] is missing a valid id, planned hero, enemy hero, or order and was dropped.`
+		);
+		return null;
+	}
+
+	const rule: CounterRule = { id, plannedHeroId, enemyHeroId, order };
+	assignOptionalString(value.plannedHeroName, (text) => {
+		rule.plannedHeroName = text;
+	});
+	assignOptionalString(value.enemyHeroName, (text) => {
+		rule.enemyHeroName = text;
+	});
+	assignOptionalString(value.note, (text) => {
+		rule.note = text;
+	});
+
+	return rule;
+}
+
+function normalizeCounterOverride(
+	value: unknown,
+	index: number,
+	warnings: string[]
+): CounterOverride | null {
+	if (!isRecord(value)) {
+		warnings.push(`counterOverrides[${index}] was not an object and was dropped.`);
+		return null;
+	}
+
+	const id = asNonEmptyString(value.id);
+	const plannedHeroId = asNonNegativeInteger(value.plannedHeroId);
+	const enemyHeroId = asNonNegativeInteger(value.enemyHeroId);
+
+	if (!id || plannedHeroId === undefined || enemyHeroId === undefined) {
+		warnings.push(
+			`counterOverrides[${index}] is missing a valid id, planned hero, or enemy hero and was dropped.`
+		);
+		return null;
+	}
+
+	const override: CounterOverride = { id, plannedHeroId, enemyHeroId };
+	assignOptionalString(value.note, (text) => {
+		override.note = text;
+	});
+
+	return override;
+}
+
+function normalizeTeam(
+	value: unknown,
+	label: string,
+	warnings: string[]
+): WorkspaceTeam | undefined {
+	if (value === undefined) return undefined;
+
+	if (!isRecord(value)) {
+		warnings.push(`${label} was not an object and was ignored.`);
+		return undefined;
+	}
+
+	const team: WorkspaceTeam = {};
+	assignOptionalString(value.id, (text) => {
+		team.id = text;
+	});
+	assignOptionalString(value.name, (text) => {
+		team.name = text;
+	});
+	assignOptionalString(value.url, (text) => {
+		team.url = text;
+	});
+
+	return team.id || team.name || team.url ? team : undefined;
+}
+
+function normalizeSeries(value: unknown, warnings: string[]): WorkspaceSeries | undefined {
+	if (value === undefined) return undefined;
+
+	if (!isRecord(value)) {
+		warnings.push('nextSeries was not an object and was ignored.');
+		return undefined;
+	}
+
+	const series: WorkspaceSeries = {};
+	assignOptionalString(value.id, (text) => {
+		series.id = text;
+	});
+	assignOptionalString(value.url, (text) => {
+		series.url = text;
+	});
+	assignOptionalString(value.label, (text) => {
+		series.label = text;
+	});
+	assignOptionalString(value.scheduledAt, (text) => {
+		series.scheduledAt = text;
+	});
+	if (value.status !== undefined) {
+		if (isSeriesStatus(value.status)) {
+			series.status = value.status;
+		} else {
+			warnings.push('nextSeries.status was invalid and was ignored.');
+		}
+	}
+
+	return series.id || series.url || series.label || series.scheduledAt || series.status
+		? series
+		: undefined;
+}
+
+function assignPosition(
+	value: unknown,
+	label: string,
+	warnings: string[],
+	assign: (position: DraftPosition) => void
+): void {
+	if (value === undefined) return;
+
+	const position = asDraftPosition(value);
+	if (position === undefined) {
+		warnings.push(`${label} was invalid and was ignored.`);
+		return;
+	}
+
+	assign(position);
+}
+
+function assignOptionalString(value: unknown, assign: (text: string) => void): void {
+	const text = asNonEmptyString(value);
+	if (text) assign(text);
+}
+
+function assignOpenDotaId(
+	value: unknown,
+	label: string,
+	warnings: string[],
+	assign: (accountId: number) => void
+): void {
+	if (value === undefined) return;
+
+	const accountId = asNonNegativeInteger(value);
+	if (accountId === undefined) {
+		warnings.push(`${label} was invalid and was ignored.`);
+		return;
+	}
+
+	assign(accountId);
+}
+
+function asPreferenceSource(value: unknown): PreferenceSource | undefined {
+	return PREFERENCE_SOURCES.find((source) => source === value);
+}
+
+function asDraftPosition(value: unknown): DraftPosition | undefined {
+	return DRAFT_POSITIONS.find((position) => position === value);
+}
+
+function isSeriesStatus(value: unknown): value is SeriesStatus {
+	return SERIES_STATUSES.some((status) => status === value);
+}
+
+function asFiniteNumber(value: unknown): number | undefined {
+	return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function asNonNegativeInteger(value: unknown): number | undefined {
+	return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined;
+}
+
+function asNonEmptyString(value: unknown): string | undefined {
+	return typeof value === 'string' && value.trim() !== '' ? value : undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function toIsoString(value: Date | string | undefined): string {
+	if (typeof value === 'string') return value;
+	return (value ?? new Date()).toISOString();
+}
+
+function createId(prefix: string): string {
+	const uuid = globalThis.crypto?.randomUUID?.();
+	if (uuid) return `${prefix}-${uuid}`;
+
+	return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
