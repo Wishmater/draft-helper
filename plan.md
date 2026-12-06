@@ -234,12 +234,13 @@ A protect-ban explanation should read approximately:
 - **SvelteKit + TypeScript** — Svelte UI, server routes/load functions, and provider calls in one deployable app.
 - **`@sveltejs/adapter-vercel`** — zero-config-oriented deployment to the existing Vercel hosting choice.
 - **Tailwind CSS** — compact responsive styling and GGD2L-like design tokens.
-- **Neon Postgres** — free-tier shared public-data cache now and account data later.
+- **Neon Postgres** — free-tier shared public-data cache in deployed environments and account data later.
+- **PGlite** — embedded PostgreSQL for persistent local development and tests, sharing the same schema and migrations as Neon.
 - **Drizzle ORM** — small serverless-friendly schema and explicit migrations.
 - **Better Auth** — later email/password accounts and database sessions using its SvelteKit integration; no Steam auth.
 - **Vitest** — parser, scoring, persistence-migration, and API validation tests.
 
-Dependencies and versions are proposals to confirm when implementation begins, not changes already made.
+External-service setup and backend selection are documented in `README.md`.
 
 ### Main modules
 
@@ -274,6 +275,7 @@ Suggested starting lifetimes, adjustable after real usage:
 
 Also:
 
+- use persistent PGlite locally and Neon on Vercel, with explicit backend validation so PGlite is never selected for deployed production;
 - coalesce concurrent requests for the same player/hero;
 - cap outbound concurrency and sequentialize refreshes when necessary;
 - cache across users because public player and matchup data is shared;
@@ -318,7 +320,7 @@ Use compact cards, clear tabular numbers, hero portraits, subtle borders, and mi
 
 ### Session 3 — provider imports and shared cache
 
-- Add Neon/Drizzle cache infrastructure.
+- Add shared Neon/Drizzle production caching and a persistent PGlite local backend using the same schema and migrations.
 - Implement GGD2L and OpenDota server clients with timeouts, validation, caching, and partial errors.
 - Connect the one-ID GGD2L setup flow.
 - Aggregate/de-duplicate league and pub hero history.
@@ -400,3 +402,4 @@ This is intentionally **not** part of the initial build.
 - SvelteKit authentication/Better Auth integration: https://svelte.dev/docs/kit/auth
 - Vercel Hobby limits: https://vercel.com/docs/plans/hobby
 - Neon Free limits: https://neon.com/docs/introduction/plans
+- Drizzle PGlite integration: https://orm.drizzle.team/docs/connect-pglite
