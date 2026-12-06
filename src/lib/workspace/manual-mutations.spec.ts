@@ -8,7 +8,9 @@ import {
 	addPreference,
 	moveCounterRule,
 	movePreference,
-	removePlayer,
+	removeMembership,
+	selectMatchup,
+	setMembershipPosition,
 	setPreferenceExcluded,
 	setSeriesLabel,
 	setTeamName,
@@ -21,10 +23,49 @@ const NOW = '2026-12-06T12:00:00.000Z';
 function workspace(): Workspace {
 	return {
 		...createEmptyWorkspace({ id: 'workspace-1', name: 'Draft', now: NOW }),
+		teams: [
+			{ id: 'team-us', name: 'Our Team' },
+			{ id: 'team-opp', name: 'Opponent Team' }
+		],
+		matchups: [
+			{
+				id: 'matchup-manual',
+				contextId: 'context-manual',
+				ourTeamId: 'team-us',
+				opponentTeamId: 'team-opp'
+			}
+		],
+		activeMatchupId: 'matchup-manual',
 		players: [
-			{ id: 'us-1', name: 'Alpha', side: 'us', position: 1 },
-			{ id: 'us-2', name: 'Bravo', side: 'us', position: 2 },
-			{ id: 'opp-1', name: 'Charlie', side: 'opponent', position: 1 }
+			{ id: 'us-1', name: 'Alpha' },
+			{ id: 'us-2', name: 'Bravo' },
+			{ id: 'opp-1', name: 'Charlie' }
+		],
+		memberships: [
+			{
+				id: 'member-us-1',
+				playerId: 'us-1',
+				teamId: 'team-us',
+				contextId: 'context-manual',
+				position: 1,
+				source: 'manual'
+			},
+			{
+				id: 'member-us-2',
+				playerId: 'us-2',
+				teamId: 'team-us',
+				contextId: 'context-manual',
+				position: 2,
+				source: 'manual'
+			},
+			{
+				id: 'member-opp-1',
+				playerId: 'opp-1',
+				teamId: 'team-opp',
+				contextId: 'context-manual',
+				position: 1,
+				source: 'manual'
+			}
 		],
 		preferences: [
 			{
@@ -87,46 +128,88 @@ describe('roster mutations', () => {
 		draft = addPlayer(draft, 'us');
 		draft = addPlayer(draft, 'us');
 
-		const us = draft.players.filter((player) => player.side === 'us');
+		const us = draft.memberships.filter(
+			(membership) => membership.teamId === 'team-us' && membership.contextId === 'context-manual'
+		);
 		expect(us).toHaveLength(5);
-		expect(us.map((player) => player.position)).toEqual([1, 2, 3, 4, 5]);
+		expect(us.map((membership) => membership.position).sort()).toEqual([1, 2, 3, 4, 5]);
 
 		const capped = addPlayer(draft, 'us');
 		expect(capped).toBe(draft);
 	});
 
-	it('keeps a non-empty name and moves preferences with a position change', () => {
+	it('keeps a non-empty global name and does not move per-position pools', () => {
 		let draft = workspace();
 		draft = updatePlayer(draft, 'us-1', { name: '   ' });
 		expect(draft.players.find((player) => player.id === 'us-1')?.name).toBe('Alpha');
 
-		draft = updatePlayer(draft, 'us-1', { position: 3 });
+		draft = setMembershipPosition(draft, 'member-us-1', 3);
+		expect(draft.memberships.find((membership) => membership.id === 'member-us-1')?.position).toBe(
+			3
+		);
 		expect(draft.preferences.filter((preference) => preference.playerId === 'us-1')).toEqual(
 			expect.arrayContaining([
-				expect.objectContaining({ id: 'pref-1', position: 3 }),
-				expect.objectContaining({ id: 'pref-2', position: 3 })
+				expect.objectContaining({ id: 'pref-1', position: 1 }),
+				expect.objectContaining({ id: 'pref-2', position: 1 })
 			])
 		);
 	});
 
-	it('removes a player together with their preferences', () => {
-		const draft = removePlayer(workspace(), 'us-1');
+	it('removes a membership and only deletes the global player when no context remains', () => {
+		const draft = removeMembership(workspace(), 'member-us-1');
 
+		expect(draft.memberships.some((membership) => membership.id === 'member-us-1')).toBe(false);
 		expect(draft.players.some((player) => player.id === 'us-1')).toBe(false);
 		expect(draft.preferences.some((preference) => preference.playerId === 'us-1')).toBe(false);
+	});
+
+	it('keeps a global player and their pool when another context still uses them', () => {
+		let draft = workspace();
+		draft = {
+			...draft,
+			contexts: [...draft.contexts, { id: 'context-other', source: 'manual', name: 'Other' }],
+			memberships: [
+				...draft.memberships,
+				{
+					id: 'member-other',
+					playerId: 'us-1',
+					teamId: 'team-us',
+					contextId: 'context-other',
+					position: 3,
+					source: 'manual'
+				}
+			]
+		};
+
+		const removed = removeMembership(draft, 'member-us-1');
+		expect(removed.players.some((player) => player.id === 'us-1')).toBe(true);
+		expect(removed.preferences.some((preference) => preference.playerId === 'us-1')).toBe(true);
 	});
 });
 
 describe('preference ordering', () => {
-	it('appends manual picks in order and ignores duplicates', () => {
-		let draft = addPreference(workspace(), 'us-1', puck);
+	it('appends manual picks per player and position and ignores duplicates', () => {
+		let draft = addPreference(workspace(), 'us-1', 1, puck);
 		expect(draft.preferences.find((preference) => preference.heroId === 13)?.order).toBe(2);
 
-		const unchanged = addPreference(draft, 'us-1', puck);
+		const unchanged = addPreference(draft, 'us-1', 1, puck);
 		expect(unchanged).toBe(draft);
 
-		draft = addPreference(draft, 'us-1', morphling);
+		draft = addPreference(draft, 'us-1', 1, morphling);
 		expect(draft.preferences.filter((preference) => preference.heroId === 10)).toHaveLength(1);
+	});
+
+	it('keeps separate pools for the same player at another position', () => {
+		const draft = addPreference(workspace(), 'us-1', 3, puck);
+		const positionOne = draft.preferences.filter(
+			(preference) => preference.playerId === 'us-1' && preference.position === 1
+		);
+		const positionThree = draft.preferences.filter(
+			(preference) => preference.playerId === 'us-1' && preference.position === 3
+		);
+
+		expect(positionOne.map((preference) => preference.heroId)).toEqual([10, 12]);
+		expect(positionThree.map((preference) => preference.heroId)).toEqual([13]);
 	});
 
 	it('restores an excluded hero at the end of the active list', () => {
@@ -134,12 +217,12 @@ describe('preference ordering', () => {
 		draft = setPreferenceExcluded(draft, 'pref-1', true);
 		expect(draft.preferences.find((preference) => preference.id === 'pref-1')?.excluded).toBe(true);
 
-		draft = addPreference(draft, 'us-1', morphling);
+		draft = addPreference(draft, 'us-1', 1, morphling);
 		const restored = draft.preferences.find((preference) => preference.id === 'pref-1');
 		expect(restored?.excluded).toBe(false);
 		expect(restored?.order).toBe(2);
 
-		const unresolved = addPreference(draft, 'us-1', morphling);
+		const unresolved = addPreference(draft, 'us-1', 1, morphling);
 		expect(unresolved).toBe(draft);
 	});
 
@@ -199,17 +282,40 @@ describe('counter mutations', () => {
 });
 
 describe('matchup header mutations', () => {
-	it('stores manual team and series labels and removes empty shells', () => {
+	it('stores manual team and series labels on the active matchup', () => {
 		let draft = setTeamName(workspace(), 'us', 'Team Liquid');
-		expect(draft.ourTeam).toEqual({ name: 'Team Liquid' });
+		expect(draft.teams.find((team) => team.id === 'team-us')).toEqual({
+			id: 'team-us',
+			name: 'Team Liquid'
+		});
 
 		draft = setSeriesLabel(draft, 'Week 5 · bo3');
-		expect(draft.nextSeries).toEqual({ label: 'Week 5 · bo3' });
+		expect(draft.matchups[0]?.nextSeries).toEqual({ label: 'Week 5 · bo3' });
 
 		draft = setSeriesLabel(draft, '  ');
-		expect(draft.nextSeries).toBeUndefined();
+		expect(draft.matchups[0]?.nextSeries).toBeUndefined();
 
 		draft = setTeamName(draft, 'us', '');
-		expect(draft.ourTeam).toBeUndefined();
+		expect(draft.teams.find((team) => team.id === 'team-us')).toEqual({ id: 'team-us' });
+	});
+
+	it('switches the active matchup without changing memberships', () => {
+		const base = workspace();
+		const draft = {
+			...base,
+			matchups: [
+				...base.matchups,
+				{
+					id: 'matchup-other',
+					contextId: 'context-other',
+					ourTeamId: 'team-us',
+					opponentTeamId: 'team-opp'
+				}
+			]
+		};
+
+		const next = selectMatchup(draft, 'matchup-other');
+		expect(next.activeMatchupId).toBe('matchup-other');
+		expect(next.memberships).toEqual(base.memberships);
 	});
 });

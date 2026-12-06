@@ -1,6 +1,8 @@
 import * as cheerio from 'cheerio';
 import type { CheerioAPI } from 'cheerio';
 import type {
+	CompetitionRef,
+	DraftPosition,
 	Match,
 	Player,
 	ProviderResult,
@@ -13,12 +15,13 @@ import type {
 
 export const GGD2L_ORIGIN = 'https://us.ggd2l.com';
 
-type EntityKind = 'players' | 'teams' | 'matches';
+type EntityKind = 'players' | 'teams' | 'matches' | 'seasons';
 
 const ENTITY_PATHS: Record<EntityKind, RegExp> = {
 	players: /^\/players\/([^/]+)\/?$/,
 	teams: /^\/teams\/([^/]+)\/?$/,
-	matches: /^\/matches\/([^/]+)\/?$/
+	matches: /^\/matches\/([^/]+)\/?$/,
+	seasons: /^\/seasons\/([^/]+)\/?$/
 };
 
 /** Routes under /players that are not player profiles. */
@@ -30,6 +33,7 @@ interface EntityLink {
 	id: string;
 	name?: string;
 	url: string;
+	position?: DraftPosition;
 }
 
 interface NextSeriesLink {
@@ -97,11 +101,70 @@ function collectEntities($: CheerioAPI, kind: EntityKind): EntityLink[] {
 		found.set(id, {
 			id,
 			name: readableText($, $(element)) || undefined,
-			url: entityUrl(kind, id)
+			url: entityUrl(kind, id),
+			...(kind === 'players' ? { position: findPlayerPosition($, $(element)) } : {})
 		});
 	});
 
 	return [...found.values()];
+}
+
+/**
+ * GGD2L team cards mark roles with `title="Pos 1 · Carry"`. Walk up from a
+ * player link until an ancestor contains exactly one player link so a shared
+ * page container cannot assign another player's role to this player.
+ */
+function findPlayerPosition($: CheerioAPI, selection: CheerioSelection): DraftPosition | undefined {
+	let node = selection.parent();
+
+	for (let depth = 0; depth < 6 && node.length > 0; depth += 1) {
+		const positions = node
+			.find('[title]')
+			.toArray()
+			.map((candidate) => /^Pos\s*([1-5])\b/i.exec($(candidate).attr('title') ?? '')?.[1])
+			.filter((value): value is string => value !== undefined);
+		const playerIds = new Set(
+			node
+				.find('a[href]')
+				.toArray()
+				.map((candidate) => entityId($(candidate).attr('href'), 'players'))
+				.filter((value): value is string => value !== undefined)
+		);
+
+		if (positions.length === 1 && playerIds.size === 1) {
+			return Number(positions[0]) as DraftPosition;
+		}
+
+		node = node.parent();
+	}
+
+	return undefined;
+}
+
+function findSeasonLink($: CheerioAPI): CompetitionRef | undefined {
+	let unnamed: CompetitionRef | undefined;
+
+	for (const element of $('a[href]').toArray()) {
+		const id = entityId($(element).attr('href'), 'seasons');
+		if (!id) continue;
+
+		const candidate: CompetitionRef = {
+			id,
+			name: seasonLabel(readableText($, $(element))),
+			url: entityUrl('seasons', id)
+		};
+		// The first season card is the player's current season. Its text can
+		// include standings details, so keep only the season label.
+		if (candidate.name) return candidate;
+		unnamed ??= candidate;
+	}
+
+	return unnamed;
+}
+
+function seasonLabel(text: string): string | undefined {
+	if (!text) return undefined;
+	return /^Season\s+\d+/i.exec(text)?.[0] ?? text;
 }
 
 function findNextSeriesLink($: CheerioAPI): NextSeriesLink | undefined {
@@ -190,6 +253,13 @@ export function parsePlayerPage(html: string, playerId: string): ProviderResult<
 		warnings.push(warning('missing-team', 'No current team link was found on the player page.'));
 	}
 
+	const season = findSeasonLink($);
+	if (!season) {
+		warnings.push(
+			warning('missing-season', 'No season/competition link was found on the player page.')
+		);
+	}
+
 	const nextSeries = findNextSeriesLink($);
 	if (!nextSeries) {
 		warnings.push(
@@ -221,6 +291,7 @@ export function parsePlayerPage(html: string, playerId: string): ProviderResult<
 		url: entityUrl('players', playerId),
 		name,
 		team,
+		season,
 		nextSeries: nextSeries
 			? {
 					id: nextSeries.id,
@@ -266,6 +337,13 @@ export function parseTeamPage(html: string, teamId: string): ProviderResult<Team
 		);
 	}
 
+	const season = findSeasonLink($);
+	if (!season) {
+		warnings.push(
+			warning('missing-season', 'No season/competition link was found on the team page.')
+		);
+	}
+
 	const nextSeries = findNextSeriesLink($);
 	if (!nextSeries) {
 		warnings.push(
@@ -285,6 +363,7 @@ export function parseTeamPage(html: string, teamId: string): ProviderResult<Team
 		url: entityUrl('teams', teamId),
 		name,
 		roster,
+		season,
 		nextSeries: nextSeries
 			? {
 					id: nextSeries.id,

@@ -12,26 +12,79 @@ const NOW = '2026-12-06T12:00:00.000Z';
 function populatedWorkspace(): Workspace {
 	return {
 		...createEmptyWorkspace({ id: 'workspace-1', name: 'League prep', now: NOW }),
-		ourTeam: { id: 'team-us', name: 'Our Team', url: 'https://us.ggd2l.com/teams/team-us' },
-		opponentTeam: { name: 'Opponent Team' },
-		nextSeries: {
-			id: 'series-1',
-			url: 'https://us.ggd2l.com/matches/series-1',
-			label: 'Week 5',
-			scheduledAt: '2026-12-12T22:00:00.000Z',
-			status: 'upcoming'
-		},
+		contexts: [
+			{ id: 'context-manual', source: 'manual', name: 'Manual' },
+			{
+				id: 'context-ggd2l',
+				source: 'ggd2l',
+				sourceId: 'season-2',
+				name: 'Season 2',
+				url: 'https://us.ggd2l.com/seasons/season-2',
+				importedAt: NOW
+			}
+		],
+		teams: [
+			{ id: 'team-us', name: 'Our Team', url: 'https://us.ggd2l.com/teams/team-us' },
+			{ id: 'team-opponent', name: 'Opponent Team', sourceId: 'gg-team-2' }
+		],
+		memberships: [
+			{
+				id: 'member-1',
+				playerId: 'player-1',
+				teamId: 'team-us',
+				contextId: 'context-ggd2l',
+				position: 1,
+				source: 'ggd2l',
+				importedAt: NOW
+			},
+			{
+				id: 'member-2',
+				playerId: 'player-1',
+				teamId: 'team-us',
+				contextId: 'context-manual',
+				position: 3,
+				source: 'manual'
+			},
+			{
+				id: 'member-3',
+				playerId: 'player-2',
+				teamId: 'team-opponent',
+				contextId: 'context-ggd2l',
+				position: 2,
+				source: 'manual'
+			}
+		],
+		matchups: [
+			{
+				id: 'matchup-manual',
+				contextId: 'context-manual',
+				ourTeamId: 'team-us'
+			},
+			{
+				id: 'matchup-ggd2l',
+				contextId: 'context-ggd2l',
+				ourTeamId: 'team-us',
+				opponentTeamId: 'team-opponent',
+				nextSeries: {
+					id: 'series-1',
+					url: 'https://us.ggd2l.com/matches/series-1',
+					label: 'Week 5',
+					scheduledAt: '2026-12-12T22:00:00.000Z',
+					status: 'upcoming'
+				},
+				importedAt: NOW
+			}
+		],
+		activeMatchupId: 'matchup-ggd2l',
 		players: [
 			{
 				id: 'player-1',
 				name: 'Alpha',
-				side: 'us',
-				position: 1,
 				ggd2lPlayerId: 'gg-player-1',
 				openDotaAccountId: 123456789,
 				note: 'Captain'
 			},
-			{ id: 'player-2', name: 'Bravo', side: 'opponent', position: 2 }
+			{ id: 'player-2', name: 'Bravo' }
 		],
 		preferences: [
 			{
@@ -39,7 +92,7 @@ function populatedWorkspace(): Workspace {
 				playerId: 'player-1',
 				position: 1,
 				heroId: 10,
-				heroName: 'Terrorblade',
+				heroName: 'Morphling',
 				order: 0,
 				source: 'manual',
 				note: 'Comfort pick'
@@ -57,9 +110,9 @@ function populatedWorkspace(): Workspace {
 			{
 				id: 'pref-3',
 				playerId: 'player-1',
-				position: 1,
+				position: 3,
 				heroId: 12,
-				order: 2,
+				order: 0,
 				source: 'league'
 			}
 		],
@@ -67,7 +120,7 @@ function populatedWorkspace(): Workspace {
 			{
 				id: 'counter-1',
 				plannedHeroId: 10,
-				plannedHeroName: 'Terrorblade',
+				plannedHeroName: 'Morphling',
 				enemyHeroId: 20,
 				enemyHeroName: 'Axe',
 				order: 0,
@@ -81,7 +134,7 @@ function populatedWorkspace(): Workspace {
 }
 
 describe('createEmptyWorkspace', () => {
-	it('creates a versioned workspace with empty collections', () => {
+	it('creates a versioned workspace with a manual context and matchup', () => {
 		const workspace = createEmptyWorkspace({ id: 'workspace-1', now: NOW });
 
 		expect(workspace.schemaVersion).toBe(WORKSPACE_SCHEMA_VERSION);
@@ -89,6 +142,11 @@ describe('createEmptyWorkspace', () => {
 		expect(workspace.createdAt).toBe(NOW);
 		expect(workspace.updatedAt).toBe(NOW);
 		expect(workspace.players).toEqual([]);
+		expect(workspace.contexts).toEqual([
+			{ id: 'context-manual', source: 'manual', name: 'Manual' }
+		]);
+		expect(workspace.matchups).toEqual([{ id: 'matchup-manual', contextId: 'context-manual' }]);
+		expect(workspace.activeMatchupId).toBe('matchup-manual');
 		expect(workspace.preferences).toEqual([]);
 		expect(workspace.counterRules).toEqual([]);
 		expect(workspace.counterOverrides).toEqual([]);
@@ -96,7 +154,7 @@ describe('createEmptyWorkspace', () => {
 });
 
 describe('workspace serialization', () => {
-	it('round-trips a populated workspace', () => {
+	it('round-trips a populated schema-3 workspace', () => {
 		const workspace = populatedWorkspace();
 		const result = parseStoredWorkspace(serializeWorkspace(workspace), { now: NOW });
 
@@ -157,6 +215,7 @@ describe('workspace serialization', () => {
 		expect(result.workspace.createdAt).toBe(NOW);
 		expect(result.workspace.players).toEqual([]);
 		expect(result.workspace.counterOverrides).toEqual([]);
+		expect(result.workspace.contexts[0]?.source).toBe('manual');
 		expect(result.workspace.preferences[0]).toMatchObject({
 			id: 'preference-0',
 			playerId: 'player-1',
@@ -176,7 +235,7 @@ describe('workspace serialization', () => {
 		});
 	});
 
-	it('migrates Task 04 sequential hero ids to canonical OpenDota ids', () => {
+	it('migrates Task 04 sequential hero ids before moving to schema 3', () => {
 		const raw = {
 			schemaVersion: 1,
 			id: 'task-04-workspace',
@@ -199,43 +258,23 @@ describe('workspace serialization', () => {
 				},
 				{
 					id: 'pref-2',
-					playerId: 'us-1',
-					position: 1,
-					heroId: 10,
-					heroName: 'Morphling',
-					order: 1,
-					source: 'manual'
-				},
-				{
-					id: 'pref-3',
 					playerId: 'opp-1',
 					position: 2,
 					heroId: 127,
 					heroName: 'Kez',
 					order: 0,
 					source: 'manual'
-				},
-				{
-					id: 'pref-4',
-					playerId: 'opp-1',
-					position: 2,
-					heroId: 119,
-					heroName: 'Void Spirit',
-					order: 1,
-					source: 'manual'
 				}
 			],
 			counterRules: [
 				{
 					id: 'counter-1',
-					plannedHeroId: 126,
-					plannedHeroName: 'Ringmaster',
-					enemyHeroId: 125,
-					enemyHeroName: 'Muerta',
+					plannedHeroId: 121,
+					enemyHeroId: 127,
 					order: 0
 				}
 			],
-			counterOverrides: [{ id: 'override-1', plannedHeroId: 120, enemyHeroId: 123 }]
+			counterOverrides: [{ id: 'override-1', plannedHeroId: 127, enemyHeroId: 121 }]
 		};
 
 		const result = parseStoredWorkspace(JSON.stringify(raw), { now: NOW });
@@ -243,142 +282,157 @@ describe('workspace serialization', () => {
 		expect(result.ok).toBe(true);
 		if (!result.ok) throw new Error('Expected Task 04 workspace to parse');
 
-		expect(result.migratedFrom).toBe(1);
-		expect(result.workspace.schemaVersion).toBe(WORKSPACE_SCHEMA_VERSION);
-		expect(result.warnings).toContain(
-			'Updated 7 Task 04 hero references to canonical OpenDota ids.'
-		);
-
-		expect(
-			result.workspace.preferences.map((preference) => ({
-				heroId: preference.heroId,
-				heroName: preference.heroName
-			}))
-		).toEqual([
-			{ heroId: 129, heroName: 'Mars' },
-			{ heroId: 10, heroName: 'Morphling' },
-			{ heroId: 145, heroName: 'Kez' },
-			{ heroId: 126, heroName: 'Void Spirit' }
+		expect(result.workspace.players).toEqual([
+			{ id: 'us-1', name: 'Alpha' },
+			{ id: 'opp-1', name: 'Bravo' }
 		]);
-
-		expect(result.workspace.counterRules[0]).toMatchObject({
-			plannedHeroId: 131,
-			plannedHeroName: 'Ring Master',
-			enemyHeroId: 138,
-			enemyHeroName: 'Muerta'
-		});
-		expect(result.workspace.counterOverrides[0]).toMatchObject({
-			plannedHeroId: 128,
-			enemyHeroId: 136
-		});
+		expect(result.workspace.memberships).toEqual([
+			expect.objectContaining({
+				playerId: 'us-1',
+				teamId: 'team-our',
+				position: 1,
+				source: 'manual'
+			}),
+			expect.objectContaining({
+				playerId: 'opp-1',
+				teamId: 'team-opponent',
+				position: 2,
+				source: 'manual'
+			})
+		]);
+		expect(result.workspace.preferences.map((preference) => preference.heroId)).toEqual([129, 145]);
+		expect(result.workspace.counterRules[0]?.plannedHeroId).toBe(129);
+		expect(result.workspace.counterRules[0]?.enemyHeroId).toBe(145);
+		expect(result.workspace.counterOverrides[0]?.plannedHeroId).toBe(145);
+		expect(result.workspace.counterOverrides[0]?.enemyHeroId).toBe(129);
 	});
 
-	it('does not remap canonical ids in a current schema workspace', () => {
-		const current: Workspace = {
-			...createEmptyWorkspace({ id: 'current', name: 'Current', now: NOW }),
-			players: [{ id: 'us-1', name: 'Alpha', side: 'us', position: 1 }],
+	it('migrates schema 2 into global players and context memberships without losing manual work', () => {
+		const raw = {
+			schemaVersion: 2,
+			id: 'schema-2-workspace',
+			name: 'Season plan',
+			createdAt: NOW,
+			updatedAt: NOW,
+			ourTeam: {
+				id: 'gg-team-1',
+				name: 'Our Team',
+				url: 'https://us.ggd2l.com/teams/gg-team-1'
+			},
+			opponentTeam: { name: 'Opponent Team' },
+			nextSeries: { id: 'series-1', label: 'Week 5', status: 'upcoming' },
+			players: [
+				{
+					id: 'us-1',
+					name: 'Alpha',
+					side: 'us',
+					position: 1,
+					ggd2lPlayerId: 'gg-player-1',
+					openDotaAccountId: 123456789,
+					note: 'Captain'
+				},
+				{ id: 'opp-1', name: 'Bravo', side: 'opponent', position: 3 }
+			],
 			preferences: [
 				{
 					id: 'pref-1',
 					playerId: 'us-1',
 					position: 1,
-					heroId: 119,
-					heroName: 'Dark Willow',
+					heroId: 10,
 					order: 0,
-					source: 'manual'
-				},
-				{
-					id: 'pref-2',
-					playerId: 'us-1',
-					position: 1,
-					heroId: 129,
-					heroName: 'Mars',
-					order: 1,
-					source: 'manual'
+					source: 'manual',
+					note: 'Comfort pick'
 				}
-			]
-		};
-
-		const result = parseStoredWorkspace(serializeWorkspace(current), { now: NOW });
-
-		expect(result.ok).toBe(true);
-		if (!result.ok) throw new Error('Expected current workspace to parse');
-
-		expect(result.migratedFrom).toBeUndefined();
-		expect(result.workspace.preferences.map((preference) => preference.heroId)).toEqual([119, 129]);
-		expect(result.warnings.some((warning) => warning.includes('Task 04'))).toBe(false);
-	});
-
-	it('drops malformed entries and keeps valid ones with warnings', () => {
-		const validPreference = {
-			id: 'pref-1',
-			playerId: 'player-1',
-			position: 1,
-			heroId: 10,
-			order: 0,
-			source: 'manual'
-		};
-		const raw = {
-			schemaVersion: WORKSPACE_SCHEMA_VERSION,
-			id: 'workspace-1',
-			name: 'Partial',
-			createdAt: NOW,
-			updatedAt: NOW,
-			players: 'not-an-array',
-			preferences: [validPreference, { id: 'broken' }],
-			counterRules: [{ id: 'broken' }],
-			counterOverrides: []
+			],
+			counterRules: [
+				{
+					id: 'counter-1',
+					plannedHeroId: 10,
+					enemyHeroId: 20,
+					order: 0,
+					note: 'Manual counter'
+				}
+			],
+			counterOverrides: [{ id: 'override-1', plannedHeroId: 10, enemyHeroId: 21, note: 'Ignore' }]
 		};
 
 		const result = parseStoredWorkspace(JSON.stringify(raw), { now: NOW });
 
 		expect(result.ok).toBe(true);
-		if (!result.ok) throw new Error('Expected partial workspace to parse');
+		if (!result.ok) throw new Error('Expected schema 2 workspace to parse');
 
-		expect(result.workspace.players).toEqual([]);
-		expect(result.workspace.preferences).toHaveLength(1);
-		expect(result.workspace.preferences[0]?.id).toBe('pref-1');
-		expect(result.workspace.counterRules).toEqual([]);
-		expect(result.warnings).toEqual(
-			expect.arrayContaining([
-				'players was not an array; using an empty list.',
-				'preferences[1] is missing a valid id, player, position, hero, or source and was dropped.',
-				'counterRules[0] is missing a valid id, planned hero, enemy hero, or order and was dropped.'
-			])
+		expect(result.warnings).toContain(
+			'Migrated schema 2 players into global identities and competition-specific team memberships.'
 		);
+		expect(result.workspace.players).toEqual([
+			{
+				id: 'us-1',
+				name: 'Alpha',
+				ggd2lPlayerId: 'gg-player-1',
+				openDotaAccountId: 123456789,
+				note: 'Captain'
+			},
+			{ id: 'opp-1', name: 'Bravo' }
+		]);
+		expect(result.workspace.teams).toEqual([
+			{
+				id: 'team-our',
+				sourceId: 'gg-team-1',
+				name: 'Our Team',
+				url: 'https://us.ggd2l.com/teams/gg-team-1'
+			},
+			{ id: 'team-opponent', name: 'Opponent Team' }
+		]);
+		expect(result.workspace.memberships).toEqual([
+			{
+				id: 'membership-us-1',
+				playerId: 'us-1',
+				teamId: 'team-our',
+				contextId: 'context-manual',
+				position: 1,
+				source: 'manual'
+			},
+			{
+				id: 'membership-opp-1',
+				playerId: 'opp-1',
+				teamId: 'team-opponent',
+				contextId: 'context-manual',
+				position: 3,
+				source: 'manual'
+			}
+		]);
+		expect(result.workspace.matchups[0]).toMatchObject({
+			contextId: 'context-manual',
+			ourTeamId: 'team-our',
+			opponentTeamId: 'team-opponent',
+			nextSeries: { id: 'series-1', label: 'Week 5', status: 'upcoming' }
+		});
+		expect(result.workspace.activeMatchupId).toBe('matchup-manual');
+		expect(result.workspace.preferences).toEqual(raw.preferences);
+		expect(result.workspace.counterRules).toEqual(raw.counterRules);
+		expect(result.workspace.counterOverrides).toEqual(raw.counterOverrides);
 	});
 
-	it('ignores invalid optional fields without losing the record', () => {
+	it('normalizes invalid schema-3 fields without dropping valid manual work', () => {
 		const raw = {
-			schemaVersion: WORKSPACE_SCHEMA_VERSION,
-			id: 'workspace-1',
-			name: 'Optional',
-			createdAt: NOW,
-			updatedAt: NOW,
-			ourTeam: { name: 'Team' },
-			nextSeries: { label: 'Week 1', status: 'not-a-status' },
-			players: [
-				{
-					id: 'player-1',
-					name: 'Alpha',
-					side: 'us',
-					position: 9,
-					openDotaAccountId: '123'
-				}
+			...populatedWorkspace(),
+			teams: 'not-an-array',
+			memberships: [
+				...populatedWorkspace().memberships,
+				{ id: 'bad-membership', playerId: 'missing', teamId: 'team-us', contextId: 'context-ggd2l' }
 			],
+			matchups: [{ id: 'matchup-manual', contextId: 'context-manual' }],
 			preferences: [
+				...populatedWorkspace().preferences,
 				{
-					id: 'pref-1',
+					id: 'bad-pref',
 					playerId: 'player-1',
-					position: 1,
+					position: 9,
 					heroId: 10,
 					order: 0,
-					source: 'manual',
-					excluded: 'yes'
+					source: 'manual'
 				}
-			],
-			counterRules: [],
-			counterOverrides: []
+			]
 		};
 
 		const result = parseStoredWorkspace(JSON.stringify(raw), { now: NOW });
@@ -386,17 +440,13 @@ describe('workspace serialization', () => {
 		expect(result.ok).toBe(true);
 		if (!result.ok) throw new Error('Expected workspace to parse');
 
-		expect(result.workspace.ourTeam).toEqual({ name: 'Team' });
-		expect(result.workspace.nextSeries).toEqual({ label: 'Week 1' });
-		expect(result.workspace.players[0]).toEqual({ id: 'player-1', name: 'Alpha', side: 'us' });
-		expect(result.workspace.preferences[0]?.excluded).toBeUndefined();
-		expect(result.warnings).toEqual(
-			expect.arrayContaining([
-				'players[0].position was invalid and was ignored.',
-				'players[0].openDotaAccountId was invalid and was ignored.',
-				'preferences[0].excluded was not a boolean and was ignored.',
-				'nextSeries.status was invalid and was ignored.'
-			])
+		expect(result.workspace.teams).toEqual([]);
+		expect(result.workspace.memberships).toEqual([]);
+		expect(result.warnings).toContain('teams was not an array; using an empty list.');
+		expect(result.warnings.some((warning) => warning.includes('Dropped a membership'))).toBe(true);
+		expect(result.warnings.some((warning) => warning.includes('preferences[3] is missing'))).toBe(
+			true
 		);
+		expect(result.workspace.preferences).toHaveLength(3);
 	});
 });

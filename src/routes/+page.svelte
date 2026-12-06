@@ -5,6 +5,7 @@
 	import { buildManualReport } from '../lib/recommendations/report';
 	import { WorkspaceStore } from '../lib/state/workspace.svelte';
 	import CounterEditor from '../lib/components/CounterEditor.svelte';
+	import Ggd2lImport from '../lib/components/Ggd2lImport.svelte';
 	import PlayerPoolEditor from '../lib/components/PlayerPoolEditor.svelte';
 	import RosterEditor from '../lib/components/RosterEditor.svelte';
 	import {
@@ -34,8 +35,10 @@
 	const protectEnemyIds = $derived(
 		report.protectGroups.flatMap((group) => group.counters.map((counter) => counter.enemyHeroId))
 	);
-	const ourTeamName = $derived(store.workspace.ourTeam?.name || 'Our team');
-	const opponentTeamName = $derived(store.workspace.opponentTeam?.name || 'Opponent');
+	const ourTeamName = $derived(store.ourTeam?.name || 'Our team');
+	const opponentTeamName = $derived(store.opponentTeam?.name || 'Opponent');
+	const activeSeries = $derived(store.activeMatchup?.nextSeries);
+	const contextLabel = $derived(store.activeContext?.name || 'Manual');
 	const updatedLabel = $derived(formatTimestamp(store.workspace.updatedAt));
 
 	function formatTimestamp(value: string): string {
@@ -99,7 +102,8 @@
 			aria-labelledby="workspace-heading"
 		>
 			<div class="flex flex-wrap items-center gap-2">
-				<span class={badgeGoldClass}>Manual mode</span>
+				<span class={badgeGoldClass}>{contextLabel}</span>
+				<span class={badgeManualClass}>Manual + GGD2L</span>
 				<span
 					class={store.saveState === 'saved' ? badgeSuccessClass : badgeDangerClass}
 					role="status"
@@ -125,8 +129,8 @@
 					onchange={commitWorkspaceName}
 				/>
 				<p class="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
-					A no-login scouting report built entirely by hand. Everything is stored in this browser
-					and nothing is sent to a provider.
+					A no-login scouting report. Manual edits stay in this browser; only an explicit GGD2L
+					import calls the server for cached public pages.
 				</p>
 			</div>
 
@@ -137,7 +141,7 @@
 						<span class={labelClass}>Our team</span>
 						<input
 							class={`${inputClass} mt-1 font-display tracking-wide uppercase`}
-							value={store.workspace.ourTeam?.name ?? ''}
+							value={store.ourTeam?.name ?? ''}
 							placeholder="Our team name"
 							autocomplete="off"
 							onchange={(event) => commitTeamName('us', event)}
@@ -153,7 +157,7 @@
 						<span class={labelClass}>Opponent</span>
 						<input
 							class={`${inputClass} mt-1 font-display tracking-wide uppercase`}
-							value={store.workspace.opponentTeam?.name ?? ''}
+							value={store.opponentTeam?.name ?? ''}
 							placeholder="Opponent team name"
 							autocomplete="off"
 							onchange={(event) => commitTeamName('opponent', event)}
@@ -166,7 +170,7 @@
 						<span class={labelClass}>Series / week</span>
 						<input
 							class={`${inputClass} mt-1`}
-							value={store.workspace.nextSeries?.label ?? ''}
+							value={activeSeries?.label ?? ''}
 							placeholder="e.g. Week 5, bo3"
 							autocomplete="off"
 							onchange={commitSeriesLabel}
@@ -174,8 +178,8 @@
 					</label>
 					<div class="flex items-end">
 						<p class="text-xs leading-relaxed text-muted">
-							<span class="text-ink">Manual source.</span> Ordered picks keep their order and manual labels;
-							reloading this page restores the whole workspace.
+							<span class="text-ink">Manual values win.</span> Imported roster data fills gaps; per-position
+							hero pools follow the player across teams.
 						</p>
 					</div>
 				</div>
@@ -237,12 +241,15 @@
 					<p class="font-display text-[0.68rem] tracking-[0.22em] text-gold uppercase">1 · Setup</p>
 					<h2 id="setup-heading" class={`mt-1 ${sectionHeadingClass}`}>Roster and IDs</h2>
 					<p class="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
-						Add up to five players per side. Positions set each player’s hero pool; GGD2L and
-						OpenDota IDs are optional and only used for profile links today.
+						Import both current rosters from one GGD2L profile, or complete any missing player,
+						position, or OpenDota ID by hand. Positions belong to this team; hero pools belong to
+						the global player and position.
 					</p>
 				</div>
-				<span class={badgeManualClass}>Manual entry</span>
+				<span class={badgeManualClass}>Manual completion</span>
 			</div>
+
+			<Ggd2lImport {store} />
 
 			<div class="mt-3 grid gap-4 lg:grid-cols-2">
 				<RosterEditor
@@ -272,9 +279,9 @@
 							{opponentTeamName}
 						</h2>
 						<p class="mt-1 text-sm text-muted">
-							{store.workspace.nextSeries?.label || 'Next series'}
+							{activeSeries?.label || 'Next series'}
 							<span class="mx-1.5 text-line" aria-hidden="true">·</span>
-							All entries manual
+							Manual rules authoritative
 						</p>
 					</div>
 
@@ -446,9 +453,10 @@
 						About this build
 					</h2>
 					<p class="mt-1 text-xs leading-relaxed text-muted">
-						Task 04 covers the manual workflow: roster, ordered picks and exclusions, opponent
-						scouting, danger bans, manual protect bans, overrides, and notes. GGD2L and OpenDota
-						imports, inferred scoring, accounts, and live drafting are not part of this build.
+						Task 06A adds non-destructive GGD2L roster import on top of the manual workflow. Players
+						are global identities, positions belong to team memberships, and manual per-position
+						hero pools, counters, overrides, and notes always win. Durable league match history,
+						inferred scoring, accounts, and live drafting are not part of this build.
 					</p>
 				</div>
 				<a

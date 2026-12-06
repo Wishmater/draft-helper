@@ -6,11 +6,16 @@
 
 export type SeriesStatus = 'upcoming' | 'completed' | 'live' | 'unknown';
 
+/** Dota positions 1 (carry) through 5 (hard support). */
+export type DraftPosition = 1 | 2 | 3 | 4 | 5;
+
 export interface PlayerRef {
 	/** Provider-local player id (a GGD2L CUID for the current adapter). */
 	id: string;
 	name?: string;
 	url: string;
+	/** Position this player held for the team named by the enclosing record. */
+	position?: DraftPosition;
 }
 
 export interface TeamRef {
@@ -28,17 +33,27 @@ export interface SeriesRef {
 	status: SeriesStatus;
 }
 
+/** A league/season context. GGD2L exposes these as /seasons/:id pages. */
+export interface CompetitionRef {
+	/** Provider-local season id. */
+	id: string;
+	name?: string;
+	url: string;
+}
+
 export interface Player extends PlayerRef {
 	openDotaAccountId?: number;
 	openDotaUrl?: string;
 	dotabuffUrl?: string;
 	team?: TeamRef;
+	season?: CompetitionRef;
 	nextSeries?: SeriesRef;
 	matchHistory: SeriesRef[];
 }
 
 export interface Team extends TeamRef {
 	roster: PlayerRef[];
+	season?: CompetitionRef;
 	nextSeries?: SeriesRef;
 	matchHistory: SeriesRef[];
 }
@@ -73,7 +88,8 @@ export type ProviderWarningCode =
 	| 'missing-open-dota-id'
 	| 'missing-roster'
 	| 'unexpected-roster-size'
-	| 'missing-match-teams';
+	| 'missing-match-teams'
+	| 'missing-season';
 
 export interface ProviderWarning {
 	code: ProviderWarningCode;

@@ -7,15 +7,18 @@
  */
 
 import type {
+	CompetitionContext,
 	CounterOverride,
 	CounterRule,
 	DraftPosition,
 	PickPreference,
 	Workspace,
 	WorkspacePlayer,
-	WorkspaceSide
+	WorkspaceSide,
+	WorkspaceTeam
 } from '../domain/workspace';
 import { DRAFT_POSITIONS } from '../domain/positions';
+import { activeMatchup } from './view';
 
 export interface HeroChoice {
 	id: number;
@@ -23,7 +26,7 @@ export interface HeroChoice {
 }
 
 export type PlayerPatch = Partial<
-	Pick<WorkspacePlayer, 'name' | 'position' | 'ggd2lPlayerId' | 'openDotaAccountId' | 'note'>
+	Pick<WorkspacePlayer, 'name' | 'ggd2lPlayerId' | 'openDotaAccountId' | 'note'>
 >;
 
 export type MoveDirection = 'up' | 'down';
@@ -36,26 +39,46 @@ export function currentTimestamp(): string {
 }
 
 export function addPlayer(workspace: Workspace, side: WorkspaceSide): Workspace {
-	const sidePlayers = workspace.players.filter((player) => player.side === side);
-	if (sidePlayers.length >= MAX_PLAYERS_PER_SIDE) return workspace;
+	const setup = ensureTeamForSide(workspace, side);
+	if (!setup) return workspace;
 
-	const usedPositions = new Set(sidePlayers.map((player) => player.position));
+	const existing = rosterSize(setup.workspace, setup.teamId, setup.contextId);
+	if (existing >= MAX_PLAYERS_PER_SIDE) return workspace;
+
+	const usedPositions = new Set(
+		setup.workspace.memberships
+			.filter(
+				(membership) =>
+					membership.contextId === setup.contextId && membership.teamId === setup.teamId
+			)
+			.map((membership) => membership.position)
+	);
 	const position =
 		DRAFT_POSITIONS.find((candidate) => !usedPositions.has(candidate)) ??
-		DRAFT_POSITIONS[sidePlayers.length] ??
+		DRAFT_POSITIONS[existing] ??
 		5;
-	const number = sidePlayers.length + 1;
+	const number = existing + 1;
 	const prefix = side === 'us' ? 'Our player' : 'Opponent player';
+	const playerId = createId('player');
 
 	return {
-		...workspace,
+		...setup.workspace,
 		players: [
-			...workspace.players,
+			...setup.workspace.players,
 			{
-				id: createId('player'),
-				name: `${prefix} ${number}`,
-				side,
-				position
+				id: playerId,
+				name: `${prefix} ${number}`
+			}
+		],
+		memberships: [
+			...setup.workspace.memberships,
+			{
+				id: createId('membership'),
+				playerId,
+				teamId: setup.teamId,
+				contextId: setup.contextId,
+				position,
+				source: 'manual'
 			}
 		]
 	};
@@ -74,39 +97,65 @@ export function updatePlayer(
 		nextPatch.name = nextPatch.name.trim() || current.name;
 	}
 
-	let preferences = workspace.preferences;
-	if (nextPatch.position !== undefined && nextPatch.position !== current.position) {
-		const position = nextPatch.position;
-		preferences = preferences.map((preference) =>
-			preference.playerId === playerId ? { ...preference, position } : preference
-		);
-	}
-
 	return {
 		...workspace,
 		players: workspace.players.map((player) =>
 			player.id === playerId ? { ...player, ...nextPatch } : player
-		),
-		preferences
+		)
 	};
 }
 
-export function removePlayer(workspace: Workspace, playerId: string): Workspace {
-	if (!workspace.players.some((player) => player.id === playerId)) return workspace;
+export function removeMembership(workspace: Workspace, membershipId: string): Workspace {
+	const membership = workspace.memberships.find((entry) => entry.id === membershipId);
+	if (!membership) return workspace;
+
+	const memberships = workspace.memberships.filter((entry) => entry.id !== membershipId);
+	const stillKnown = memberships.some((entry) => entry.playerId === membership.playerId);
+
+	if (stillKnown) {
+		return { ...workspace, memberships };
+	}
 
 	return {
 		...workspace,
-		players: workspace.players.filter((player) => player.id !== playerId),
-		preferences: workspace.preferences.filter((preference) => preference.playerId !== playerId)
+		memberships,
+		players: workspace.players.filter((player) => player.id !== membership.playerId),
+		preferences: workspace.preferences.filter(
+			(preference) => preference.playerId !== membership.playerId
+		)
 	};
 }
 
-export function addPreference(workspace: Workspace, playerId: string, hero: HeroChoice): Workspace {
+export function setMembershipPosition(
+	workspace: Workspace,
+	membershipId: string,
+	position: DraftPosition
+): Workspace {
+	const current = workspace.memberships.find((membership) => membership.id === membershipId);
+	if (!current || current.position === position) return workspace;
+
+	return {
+		...workspace,
+		memberships: workspace.memberships.map((membership) =>
+			membership.id === membershipId ? { ...membership, position } : membership
+		)
+	};
+}
+
+export function addPreference(
+	workspace: Workspace,
+	playerId: string,
+	position: DraftPosition,
+	hero: HeroChoice
+): Workspace {
 	const player = workspace.players.find((candidate) => candidate.id === playerId);
-	if (!player || player.position === undefined) return workspace;
+	if (!player) return workspace;
 
 	const existing = workspace.preferences.find(
-		(preference) => preference.playerId === playerId && preference.heroId === hero.id
+		(preference) =>
+			preference.playerId === playerId &&
+			preference.position === position &&
+			preference.heroId === hero.id
 	);
 
 	if (existing) {
@@ -119,13 +168,10 @@ export function addPreference(workspace: Workspace, playerId: string, hero: Hero
 					? {
 							...preference,
 							excluded: false,
-							position: player.position as DraftPosition,
 							order: nextOrder(
 								workspace.preferences.filter(
 									(entry) =>
-										entry.playerId === playerId &&
-										entry.position === player.position &&
-										!entry.excluded
+										entry.playerId === playerId && entry.position === position && !entry.excluded
 								)
 							),
 							heroName: preference.heroName ?? hero.name
@@ -142,12 +188,12 @@ export function addPreference(workspace: Workspace, playerId: string, hero: Hero
 			{
 				id: createId('preference'),
 				playerId,
-				position: player.position,
+				position,
 				heroId: hero.id,
 				heroName: hero.name,
 				order: nextOrder(
 					workspace.preferences.filter(
-						(entry) => entry.playerId === playerId && entry.position === player.position
+						(entry) => entry.playerId === playerId && entry.position === position
 					)
 				),
 				source: 'manual'
@@ -358,31 +404,154 @@ export function setWorkspaceName(workspace: Workspace, name: string): Workspace 
 }
 
 export function setTeamName(workspace: Workspace, side: WorkspaceSide, name: string): Workspace {
+	const setup = ensureTeamForSide(workspace, side);
+	if (!setup) return workspace;
+
 	const trimmed = name.trim();
+	const team = setup.workspace.teams.find((entry) => entry.id === setup.teamId);
+	if (!team) return workspace;
 
-	if (side === 'us') {
-		const team = { ...workspace.ourTeam, name: trimmed || undefined };
-		const next = hasTeamContent(team) ? team : undefined;
-		return { ...workspace, ourTeam: next };
-	}
-
-	const team = { ...workspace.opponentTeam, name: trimmed || undefined };
-	const next = hasTeamContent(team) ? team : undefined;
-	return { ...workspace, opponentTeam: next };
+	return {
+		...setup.workspace,
+		teams: setup.workspace.teams.map((entry) =>
+			entry.id === setup.teamId ? { ...entry, name: trimmed || undefined } : entry
+		)
+	};
 }
 
 export function setSeriesLabel(workspace: Workspace, label: string): Workspace {
+	const setup = ensureMatchup(workspace);
+	const matchup = setup.matchups.find((entry) => entry.id === setup.activeMatchupId);
+	if (!matchup) return workspace;
+
 	const trimmed = label.trim();
-	const series = { ...workspace.nextSeries, label: trimmed || undefined };
-	const next =
+	const series = { ...matchup.nextSeries, label: trimmed || undefined };
+	const nextSeries =
 		series.id || series.url || series.label || series.scheduledAt || series.status
 			? series
 			: undefined;
-	return { ...workspace, nextSeries: next };
+
+	return {
+		...setup,
+		matchups: setup.matchups.map((entry) =>
+			entry.id === matchup.id ? { ...entry, nextSeries } : entry
+		)
+	};
 }
 
-function hasTeamContent(team: Workspace['ourTeam']): team is NonNullable<Workspace['ourTeam']> {
-	return Boolean(team?.id || team?.name || team?.url);
+export function selectMatchup(workspace: Workspace, matchupId: string): Workspace {
+	if (workspace.activeMatchupId === matchupId) return workspace;
+	if (!workspace.matchups.some((matchup) => matchup.id === matchupId)) return workspace;
+	return { ...workspace, activeMatchupId: matchupId };
+}
+
+interface MatchupSetup extends Workspace {
+	activeMatchupId: string;
+}
+
+function ensureMatchup(workspace: Workspace): MatchupSetup {
+	const active = activeMatchup(workspace);
+	if (active) return { ...workspace, activeMatchupId: active.id };
+
+	const existing = workspace.matchups[0];
+	if (existing) return { ...workspace, activeMatchupId: existing.id };
+
+	const context = ensureManualContext(workspace);
+	const matchupId = createId('matchup');
+	const matchup: Workspace['matchups'][number] = {
+		id: matchupId,
+		contextId: context.contextId
+	};
+
+	return {
+		...context.workspace,
+		matchups: [...context.workspace.matchups, matchup],
+		activeMatchupId: matchupId
+	};
+}
+
+function ensureManualContext(workspace: Workspace): {
+	workspace: Workspace;
+	contextId: string;
+} {
+	const existing = workspace.contexts.find((context) => context.source === 'manual');
+	if (existing) return { workspace, contextId: existing.id };
+
+	const context: CompetitionContext = {
+		id: createId('context'),
+		source: 'manual',
+		name: 'Manual'
+	};
+
+	return {
+		workspace: { ...workspace, contexts: [...workspace.contexts, context] },
+		contextId: context.id
+	};
+}
+
+function ensureTeamForSide(
+	workspace: Workspace,
+	side: WorkspaceSide
+): {
+	workspace: MatchupSetup;
+	matchup: Workspace['matchups'][number];
+	teamId: string;
+	contextId: string;
+} | null {
+	const withMatchup = ensureMatchup(workspace);
+	let selected = withMatchup.matchups.find((entry) => entry.id === withMatchup.activeMatchupId);
+	if (!selected) return null;
+
+	let contexts = withMatchup.contexts;
+	let contextId = selected.contextId;
+	if (!contextId) {
+		const context = ensureManualContext(withMatchup);
+		contexts = context.workspace.contexts;
+		contextId = context.contextId;
+		selected = { ...selected, contextId };
+	}
+
+	const currentTeamId = side === 'us' ? selected.ourTeamId : selected.opponentTeamId;
+	if (currentTeamId && withMatchup.teams.some((team) => team.id === currentTeamId)) {
+		return {
+			workspace: {
+				...withMatchup,
+				contexts,
+				matchups: withMatchup.matchups.map((entry) =>
+					entry.id === selected?.id ? selected : entry
+				)
+			},
+			matchup: selected,
+			teamId: currentTeamId,
+			contextId
+		};
+	}
+
+	const team: WorkspaceTeam = { id: createId('team') };
+	const nextMatchup = {
+		...selected,
+		...(side === 'us' ? { ourTeamId: team.id } : { opponentTeamId: team.id })
+	};
+
+	return {
+		workspace: {
+			...withMatchup,
+			contexts,
+			teams: [...withMatchup.teams, team],
+			matchups: withMatchup.matchups.map((entry) =>
+				entry.id === selected?.id ? nextMatchup : entry
+			)
+		},
+		matchup: nextMatchup,
+		teamId: team.id,
+		contextId
+	};
+}
+
+function rosterSize(workspace: Workspace, teamId: string, contextId: string): number {
+	return workspace.memberships.filter(
+		(membership) => membership.teamId === teamId && membership.contextId === contextId
+	).length;
 }
 
 function mapPreference(

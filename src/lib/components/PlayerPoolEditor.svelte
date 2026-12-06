@@ -44,7 +44,8 @@
 	function addHero(): void {
 		if (heroId === '') return;
 		const hero = findHero(heroId);
-		store.addPreference(pool.player.id, {
+		if (pool.membership.position === undefined) return;
+		store.addPreference(pool.player.id, pool.membership.position, {
 			id: heroId,
 			name: hero?.name
 		});
@@ -58,7 +59,7 @@
 	<header class="flex flex-wrap items-center justify-between gap-2">
 		<div class="min-w-0">
 			<p class="font-display text-[0.65rem] tracking-[0.16em] text-gold uppercase">
-				{positionLabel(pool.player.position)}
+				{positionLabel(pool.membership.position)}
 			</p>
 			<h3
 				id={`${mode}-${pool.player.id}-heading`}
@@ -81,7 +82,7 @@
 		</p>
 	{/if}
 
-	{#if pool.player.position === undefined}
+	{#if pool.membership.position === undefined}
 		<p class="mt-3 rounded-lg border border-dashed border-line p-3 text-sm text-muted">
 			Assign a position in team setup before adding heroes.
 		</p>

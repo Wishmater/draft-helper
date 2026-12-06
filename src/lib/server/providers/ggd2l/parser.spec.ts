@@ -17,6 +17,11 @@ describe('parsePlayerPage', () => {
 			name: 'Test Team',
 			url: 'https://us.ggd2l.com/teams/team_current'
 		});
+		expect(result.data.season).toEqual({
+			id: 'season_current',
+			name: 'Season 2',
+			url: 'https://us.ggd2l.com/seasons/season_current'
+		});
 		expect(result.data.nextSeries).toEqual({
 			id: 'series_next',
 			url: 'https://us.ggd2l.com/matches/series_next',
@@ -42,10 +47,23 @@ describe('parsePlayerPage', () => {
 		expect(result.data.openDotaAccountId).toBeUndefined();
 		expect(result.warnings.map((item) => item.code)).toEqual([
 			'missing-team',
+			'missing-season',
 			'missing-next-series',
 			'missing-match-history',
 			'missing-open-dota-id'
 		]);
+	});
+
+	it('keeps the current season label when the card also contains standings text', () => {
+		const html = `<html><body><main>
+			<h1>Season Player</h1>
+			<a href="/seasons/season_current">Season 2 3 series 2 wins</a>
+			<a href="/seasons/old_league">Old league</a>
+		</main></body></html>`;
+
+		const result = parsePlayerPage(html, 'player_season');
+
+		expect(result.data.season).toMatchObject({ id: 'season_current', name: 'Season 2' });
 	});
 
 	it('does not throw on empty HTML', () => {
@@ -71,11 +89,29 @@ describe('parseTeamPage', () => {
 			'player_5'
 		]);
 		expect(result.data.roster[0]?.name).toBe('Alpha');
+		expect(result.data.roster.map((player) => player.position)).toEqual([1, 2, 3, 4, 5]);
+		expect(result.data.season?.name).toBe('Season 2');
 		expect(result.data.nextSeries?.id).toBe('series_next');
 		expect(result.data.matchHistory.map((series) => series.id)).toEqual([
 			'series_won',
 			'series_lost'
 		]);
+	});
+
+	it('does not invent a single position when the team card lists multiple roles', () => {
+		const html = `<html><body><main>
+			<h1>Role Team</h1>
+			<a href="/matches/series_next">Next series Week 5</a>
+			<ul><li>
+				<a href="/players/player_1">Alpha</a>
+				<span title="Pos 1 · Carry">1</span>
+				<span title="Pos 4 · Soft Support">4</span>
+			</li></ul>
+		</main></body></html>`;
+
+		const result = parseTeamPage(html, 'team_roles');
+
+		expect(result.data.roster[0]?.position).toBeUndefined();
 	});
 
 	it('returns partial data and warnings for an empty page', () => {
@@ -85,6 +121,7 @@ describe('parseTeamPage', () => {
 		expect(result.warnings.map((item) => item.code)).toEqual([
 			'missing-name',
 			'missing-roster',
+			'missing-season',
 			'missing-next-series',
 			'missing-match-history'
 		]);

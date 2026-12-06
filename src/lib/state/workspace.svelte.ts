@@ -2,11 +2,18 @@
  * Browser workspace state for the manual workflow.
  *
  * The store owns the reactive workspace, loads it once on the client, and saves
- * every accepted edit through the Task 03 localStorage adapter. It never calls
- * a provider: the report is entirely manual until the import tasks land.
+ * every accepted edit through the Task 03 localStorage adapter. Provider calls
+ * happen only through the explicit GGD2L import endpoint; a provider failure
+ * never touches the local workspace.
  */
 
-import type { Workspace, WorkspaceSide } from '../domain/workspace';
+import type {
+	DraftPosition,
+	TeamMembership,
+	Workspace,
+	WorkspaceSide,
+	WorkspaceTeam
+} from '../domain/workspace';
 import { createEmptyWorkspace } from '../storage/local/workspace';
 import { clearWorkspace, loadWorkspace, saveWorkspace } from '../storage/local/storage';
 import {
@@ -19,8 +26,10 @@ import {
 	movePreference,
 	removeCounterOverride,
 	removeCounterRule,
-	removePlayer,
+	removeMembership,
 	removePreference,
+	selectMatchup,
+	setMembershipPosition,
 	setPreferenceExcluded,
 	setSeriesLabel,
 	setTeamName,
@@ -33,6 +42,14 @@ import {
 	type MoveDirection,
 	type PlayerPatch
 } from '../workspace/manual-mutations';
+import {
+	activeMatchup,
+	contextForMatchup,
+	opponentTeam,
+	ourTeam,
+	rosterForSide,
+	type RosterEntry
+} from '../workspace/view';
 
 export type SaveState = 'saved' | 'error' | 'blocked';
 
@@ -42,6 +59,30 @@ export class WorkspaceStore {
 	saveState = $state<SaveState>('saved');
 	warnings = $state<string[]>([]);
 	saveBlocked = $state(false);
+
+	get ourTeam(): WorkspaceTeam | undefined {
+		return ourTeam(this.workspace);
+	}
+
+	get opponentTeam(): WorkspaceTeam | undefined {
+		return opponentTeam(this.workspace);
+	}
+
+	get activeMatchup() {
+		return activeMatchup(this.workspace);
+	}
+
+	get activeContext() {
+		return contextForMatchup(this.workspace, this.activeMatchup);
+	}
+
+	get ourRoster(): RosterEntry[] {
+		return rosterForSide(this.workspace, 'us');
+	}
+
+	get opponentRoster(): RosterEntry[] {
+		return rosterForSide(this.workspace, 'opponent');
+	}
 
 	initialize(): void {
 		if (this.ready) return;
@@ -78,6 +119,10 @@ export class WorkspaceStore {
 		this.warnings = [];
 	}
 
+	rosterFor(side: WorkspaceSide): RosterEntry[] {
+		return side === 'us' ? this.ourRoster : this.opponentRoster;
+	}
+
 	addPlayer(side: WorkspaceSide): void {
 		this.apply((workspace) => addPlayer(workspace, side));
 	}
@@ -86,12 +131,16 @@ export class WorkspaceStore {
 		this.apply((workspace) => updatePlayer(workspace, playerId, patch));
 	}
 
-	removePlayer(playerId: string): void {
-		this.apply((workspace) => removePlayer(workspace, playerId));
+	removeMembership(membershipId: string): void {
+		this.apply((workspace) => removeMembership(workspace, membershipId));
 	}
 
-	addPreference(playerId: string, hero: HeroChoice): void {
-		this.apply((workspace) => addPreference(workspace, playerId, hero));
+	setMembershipPosition(membershipId: string, position: DraftPosition): void {
+		this.apply((workspace) => setMembershipPosition(workspace, membershipId, position));
+	}
+
+	addPreference(playerId: string, position: DraftPosition, hero: HeroChoice): void {
+		this.apply((workspace) => addPreference(workspace, playerId, position, hero));
 	}
 
 	setPreferenceExcluded(preferenceId: string, excluded: boolean): void {
@@ -150,6 +199,20 @@ export class WorkspaceStore {
 		this.apply((workspace) => setSeriesLabel(workspace, label));
 	}
 
+	selectMatchup(matchupId: string): void {
+		this.apply((workspace) => selectMatchup(workspace, matchupId));
+	}
+
+	applyImport(next: Workspace): void {
+		if (!this.ready || this.saveBlocked) {
+			this.workspace = { ...next, updatedAt: currentTimestamp() };
+			return;
+		}
+
+		this.workspace = { ...next, updatedAt: currentTimestamp() };
+		this.persist();
+	}
+
 	private apply(mutation: (workspace: Workspace) => Workspace): void {
 		const next = mutation(this.workspace);
 		if (next === this.workspace) return;
@@ -163,3 +226,5 @@ export class WorkspaceStore {
 		this.saveState = saveWorkspace(this.workspace) ? 'saved' : 'error';
 	}
 }
+
+export type { TeamMembership };

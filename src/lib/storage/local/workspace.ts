@@ -3,23 +3,31 @@
  *
  * This module never touches `localStorage`, so it can run in Node tests and on
  * the server. The browser adapter lives in `storage.ts`.
+ *
+ * Schema 3 separates global player identities from competition-specific team
+ * memberships. Schema 2 stored a side and one position on each player, which
+ * works for a single manual matchup but cannot represent one player appearing
+ * for different teams across seasons.
  */
 
-import type { SeriesStatus } from '../../domain/types';
+import type { DraftPosition, SeriesStatus } from '../../domain/types';
 import { findHero } from '../../domain/heroes';
 import type {
+	CompetitionContext,
 	CounterOverride,
 	CounterRule,
-	DraftPosition,
 	PickPreference,
 	PreferenceSource,
+	TeamMembership,
 	Workspace,
+	WorkspaceDataSource,
+	WorkspaceMatchup,
 	WorkspacePlayer,
 	WorkspaceSeries,
 	WorkspaceTeam
 } from '../../domain/workspace';
 
-export const WORKSPACE_SCHEMA_VERSION = 2;
+export const WORKSPACE_SCHEMA_VERSION = 3;
 
 export interface WorkspaceParseSuccess {
 	ok: true;
@@ -46,8 +54,13 @@ export interface WorkspaceParseOptions {
 }
 
 const PREFERENCE_SOURCES: readonly PreferenceSource[] = ['manual', 'league', 'pub'];
+const WORKSPACE_DATA_SOURCES: readonly WorkspaceDataSource[] = ['manual', 'ggd2l'];
 const DRAFT_POSITIONS: readonly DraftPosition[] = [1, 2, 3, 4, 5];
 const SERIES_STATUSES: readonly SeriesStatus[] = ['upcoming', 'completed', 'live', 'unknown'];
+const MANUAL_CONTEXT_ID = 'context-manual';
+const MANUAL_MATCHUP_ID = 'matchup-manual';
+const OUR_TEAM_ID = 'team-our';
+const OPPONENT_TEAM_ID = 'team-opponent';
 
 type MigrationContext = { now: string };
 
@@ -66,10 +79,14 @@ type WorkspaceMigration = (
  * Schema 1 was created by Task 04's first manual UI, which numbered heroes
  * sequentially instead of using canonical OpenDota ids. Version 2 remaps the
  * affected references; see TASK04_HERO_ID_REMAP.
+ *
+ * Schema 2 stored a side and one position on each player. Version 3 moves them
+ * into a team membership and makes player identity global.
  */
 const MIGRATIONS: Record<number, WorkspaceMigration> = {
 	0: migrateUnversionedWorkspace,
-	1: migrateTask04HeroIds
+	1: migrateTask04HeroIds,
+	2: migrateTask04WorkspaceToGlobalPlayers
 };
 
 /**
@@ -104,6 +121,22 @@ export function createEmptyWorkspace(options: WorkspaceCreateOptions = {}): Work
 		createdAt: now,
 		updatedAt: now,
 		players: [],
+		contexts: [
+			{
+				id: MANUAL_CONTEXT_ID,
+				source: 'manual',
+				name: 'Manual'
+			}
+		],
+		teams: [],
+		memberships: [],
+		matchups: [
+			{
+				id: MANUAL_MATCHUP_ID,
+				contextId: MANUAL_CONTEXT_ID
+			}
+		],
+		activeMatchupId: MANUAL_MATCHUP_ID,
 		preferences: [],
 		counterRules: [],
 		counterOverrides: []
@@ -317,6 +350,108 @@ function migrateTask04HeroIds(
 	};
 }
 
+function migrateTask04WorkspaceToGlobalPlayers(
+	raw: Record<string, unknown>,
+	_context: MigrationContext,
+	warnings: string[]
+): Record<string, unknown> {
+	const rawPlayers = Array.isArray(raw.players) ? raw.players : [];
+	const players: Record<string, unknown>[] = [];
+	const memberships: Record<string, unknown>[] = [];
+
+	for (const entry of rawPlayers) {
+		if (!isRecord(entry)) continue;
+
+		const id = asNonEmptyString(entry.id);
+		const name = asNonEmptyString(entry.name);
+		const side = entry.side === 'us' || entry.side === 'opponent' ? entry.side : undefined;
+		if (!id || !name || !side) continue;
+
+		players.push({
+			id,
+			name,
+			...(asNonEmptyString(entry.ggd2lPlayerId)
+				? { ggd2lPlayerId: asNonEmptyString(entry.ggd2lPlayerId) }
+				: {}),
+			...(asNonNegativeInteger(entry.openDotaAccountId) !== undefined
+				? { openDotaAccountId: asNonNegativeInteger(entry.openDotaAccountId) }
+				: {}),
+			...(asNonEmptyString(entry.note) ? { note: asNonEmptyString(entry.note) } : {})
+		});
+		memberships.push({
+			id: `membership-${id}`,
+			playerId: id,
+			teamId: side === 'us' ? OUR_TEAM_ID : OPPONENT_TEAM_ID,
+			contextId: MANUAL_CONTEXT_ID,
+			...(asDraftPosition(entry.position) !== undefined
+				? { position: asDraftPosition(entry.position) }
+				: {}),
+			source: 'manual'
+		});
+	}
+
+	const hasOurPlayers = memberships.some((entry) => entry.teamId === OUR_TEAM_ID);
+	const hasOpponentPlayers = memberships.some((entry) => entry.teamId === OPPONENT_TEAM_ID);
+	const ourTeam =
+		migrateLegacyTeam(raw.ourTeam, OUR_TEAM_ID) ?? (hasOurPlayers ? { id: OUR_TEAM_ID } : null);
+	const opponentTeam =
+		migrateLegacyTeam(raw.opponentTeam, OPPONENT_TEAM_ID) ??
+		(hasOpponentPlayers ? { id: OPPONENT_TEAM_ID } : null);
+	const teams = [ourTeam, opponentTeam].filter((team): team is WorkspaceTeam => team !== null);
+	const nextSeries = normalizeSeries(raw.nextSeries, []);
+
+	const matchup: WorkspaceMatchup = {
+		id: MANUAL_MATCHUP_ID,
+		contextId: MANUAL_CONTEXT_ID,
+		...(ourTeam ? { ourTeamId: OUR_TEAM_ID } : {}),
+		...(opponentTeam ? { opponentTeamId: OPPONENT_TEAM_ID } : {}),
+		...(nextSeries ? { nextSeries } : {})
+	};
+
+	warnings.push(
+		'Migrated schema 2 players into global identities and competition-specific team memberships.'
+	);
+
+	return {
+		schemaVersion: 3,
+		id: raw.id,
+		name: raw.name,
+		createdAt: raw.createdAt,
+		updatedAt: raw.updatedAt,
+		players,
+		contexts: [
+			{
+				id: MANUAL_CONTEXT_ID,
+				source: 'manual',
+				name: 'Manual'
+			}
+		],
+		teams,
+		memberships,
+		matchups: [matchup],
+		activeMatchupId: MANUAL_MATCHUP_ID,
+		preferences: raw.preferences,
+		counterRules: raw.counterRules,
+		counterOverrides: raw.counterOverrides
+	};
+}
+
+function migrateLegacyTeam(value: unknown, id: string): WorkspaceTeam | null {
+	if (!isRecord(value)) return null;
+
+	const sourceId = asNonEmptyString(value.id);
+	const name = asNonEmptyString(value.name);
+	const url = asNonEmptyString(value.url);
+	if (!sourceId && !name && !url) return null;
+
+	return {
+		id,
+		...(sourceId ? { sourceId } : {}),
+		...(name ? { name } : {}),
+		...(url ? { url } : {})
+	};
+}
+
 function mapRawRecords(
 	value: unknown,
 	map: (entry: Record<string, unknown>) => Record<string, unknown>
@@ -332,13 +467,42 @@ function normalizeWorkspace(
 	context: MigrationContext,
 	warnings: string[]
 ): Workspace {
+	const players = normalizeCollection(raw.players, 'players', warnings, normalizePlayer);
+	const contexts = normalizeCollection(raw.contexts, 'contexts', warnings, normalizeContext);
+	const teams = normalizeCollection(raw.teams, 'teams', warnings, normalizeTeam);
+	const memberships = normalizeCollection(
+		raw.memberships,
+		'memberships',
+		warnings,
+		normalizeMembership
+	).filter((membership) => {
+		const valid =
+			players.some((player) => player.id === membership.playerId) &&
+			teams.some((team) => team.id === membership.teamId) &&
+			contexts.some((entry) => entry.id === membership.contextId);
+		if (!valid) {
+			warnings.push(
+				`Dropped a membership referencing a missing player, team, or competition context.`
+			);
+		}
+		return valid;
+	});
+	const matchups = normalizeCollection(raw.matchups, 'matchups', warnings, normalizeMatchup);
+	const activeMatchupId = asNonEmptyString(raw.activeMatchupId);
+	const active =
+		matchups.find((matchup) => matchup.id === activeMatchupId)?.id ?? matchups[0]?.id ?? undefined;
+
 	const workspace: Workspace = {
 		schemaVersion: WORKSPACE_SCHEMA_VERSION,
 		id: asNonEmptyString(raw.id) ?? 'workspace',
 		name: asNonEmptyString(raw.name) ?? 'Untitled workspace',
 		createdAt: asNonEmptyString(raw.createdAt) ?? context.now,
 		updatedAt: asNonEmptyString(raw.updatedAt) ?? context.now,
-		players: normalizeCollection(raw.players, 'players', warnings, normalizePlayer),
+		players,
+		contexts,
+		teams,
+		memberships,
+		matchups,
 		preferences: normalizeCollection(raw.preferences, 'preferences', warnings, normalizePreference),
 		counterRules: normalizeCollection(
 			raw.counterRules,
@@ -354,15 +518,7 @@ function normalizeWorkspace(
 		)
 	};
 
-	const ourTeam = normalizeTeam(raw.ourTeam, 'ourTeam', warnings);
-	if (ourTeam) workspace.ourTeam = ourTeam;
-
-	const opponentTeam = normalizeTeam(raw.opponentTeam, 'opponentTeam', warnings);
-	if (opponentTeam) workspace.opponentTeam = opponentTeam;
-
-	const nextSeries = normalizeSeries(raw.nextSeries, warnings);
-	if (nextSeries) workspace.nextSeries = nextSeries;
-
+	if (active) workspace.activeMatchupId = active;
 	return workspace;
 }
 
@@ -400,17 +556,12 @@ function normalizePlayer(
 
 	const id = asNonEmptyString(value.id);
 	const name = asNonEmptyString(value.name);
-	const side = value.side === 'us' || value.side === 'opponent' ? value.side : undefined;
-
-	if (!id || !name || !side) {
-		warnings.push(`players[${index}] is missing a valid id, name, or side and was dropped.`);
+	if (!id || !name) {
+		warnings.push(`players[${index}] is missing a valid id or name and was dropped.`);
 		return null;
 	}
 
-	const player: WorkspacePlayer = { id, name, side };
-	assignPosition(value.position, `players[${index}].position`, warnings, (position) => {
-		player.position = position;
-	});
+	const player: WorkspacePlayer = { id, name };
 	assignOptionalString(value.ggd2lPlayerId, (text) => {
 		player.ggd2lPlayerId = text;
 	});
@@ -418,8 +569,8 @@ function normalizePlayer(
 		value.openDotaAccountId,
 		`players[${index}].openDotaAccountId`,
 		warnings,
-		(id) => {
-			player.openDotaAccountId = id;
+		(accountId) => {
+			player.openDotaAccountId = accountId;
 		}
 	);
 	assignOptionalString(value.note, (text) => {
@@ -427,6 +578,130 @@ function normalizePlayer(
 	});
 
 	return player;
+}
+
+function normalizeContext(
+	value: unknown,
+	index: number,
+	warnings: string[]
+): CompetitionContext | null {
+	if (!isRecord(value)) {
+		warnings.push(`contexts[${index}] was not an object and was dropped.`);
+		return null;
+	}
+
+	const id = asNonEmptyString(value.id);
+	const source = WORKSPACE_DATA_SOURCES.find((candidate) => candidate === value.source);
+	if (!id || !source) {
+		warnings.push(`contexts[${index}] is missing a valid id or source and was dropped.`);
+		return null;
+	}
+
+	const context: CompetitionContext = { id, source };
+	assignOptionalString(value.sourceId, (text) => {
+		context.sourceId = text;
+	});
+	assignOptionalString(value.name, (text) => {
+		context.name = text;
+	});
+	assignOptionalString(value.url, (text) => {
+		context.url = text;
+	});
+	assignOptionalString(value.importedAt, (text) => {
+		context.importedAt = text;
+	});
+	return context;
+}
+
+function normalizeTeam(value: unknown, index: number, warnings: string[]): WorkspaceTeam | null {
+	if (!isRecord(value)) {
+		warnings.push(`teams[${index}] was not an object and was dropped.`);
+		return null;
+	}
+
+	const id = asNonEmptyString(value.id);
+	if (!id) {
+		warnings.push(`teams[${index}] is missing a valid id and was dropped.`);
+		return null;
+	}
+
+	const team: WorkspaceTeam = { id };
+	assignOptionalString(value.sourceId, (text) => {
+		team.sourceId = text;
+	});
+	assignOptionalString(value.name, (text) => {
+		team.name = text;
+	});
+	assignOptionalString(value.url, (text) => {
+		team.url = text;
+	});
+	return team;
+}
+
+function normalizeMembership(
+	value: unknown,
+	index: number,
+	warnings: string[]
+): TeamMembership | null {
+	if (!isRecord(value)) {
+		warnings.push(`memberships[${index}] was not an object and was dropped.`);
+		return null;
+	}
+
+	const id = asNonEmptyString(value.id);
+	const playerId = asNonEmptyString(value.playerId);
+	const teamId = asNonEmptyString(value.teamId);
+	const contextId = asNonEmptyString(value.contextId);
+	const source = WORKSPACE_DATA_SOURCES.find((candidate) => candidate === value.source);
+	if (!id || !playerId || !teamId || !contextId || !source) {
+		warnings.push(
+			`memberships[${index}] is missing a valid id, player, team, context, or source and was dropped.`
+		);
+		return null;
+	}
+
+	const membership: TeamMembership = { id, playerId, teamId, contextId, source };
+	assignPosition(value.position, `memberships[${index}].position`, warnings, (position) => {
+		membership.position = position;
+	});
+	assignOptionalString(value.importedAt, (text) => {
+		membership.importedAt = text;
+	});
+	return membership;
+}
+
+function normalizeMatchup(
+	value: unknown,
+	index: number,
+	warnings: string[]
+): WorkspaceMatchup | null {
+	if (!isRecord(value)) {
+		warnings.push(`matchups[${index}] was not an object and was dropped.`);
+		return null;
+	}
+
+	const id = asNonEmptyString(value.id);
+	if (!id) {
+		warnings.push(`matchups[${index}] is missing a valid id and was dropped.`);
+		return null;
+	}
+
+	const matchup: WorkspaceMatchup = { id };
+	assignOptionalString(value.contextId, (text) => {
+		matchup.contextId = text;
+	});
+	assignOptionalString(value.ourTeamId, (text) => {
+		matchup.ourTeamId = text;
+	});
+	assignOptionalString(value.opponentTeamId, (text) => {
+		matchup.opponentTeamId = text;
+	});
+	assignOptionalString(value.importedAt, (text) => {
+		matchup.importedAt = text;
+	});
+	const nextSeries = normalizeSeries(value.nextSeries, warnings);
+	if (nextSeries) matchup.nextSeries = nextSeries;
+	return matchup;
 }
 
 function normalizePreference(
@@ -539,32 +814,6 @@ function normalizeCounterOverride(
 	});
 
 	return override;
-}
-
-function normalizeTeam(
-	value: unknown,
-	label: string,
-	warnings: string[]
-): WorkspaceTeam | undefined {
-	if (value === undefined) return undefined;
-
-	if (!isRecord(value)) {
-		warnings.push(`${label} was not an object and was ignored.`);
-		return undefined;
-	}
-
-	const team: WorkspaceTeam = {};
-	assignOptionalString(value.id, (text) => {
-		team.id = text;
-	});
-	assignOptionalString(value.name, (text) => {
-		team.name = text;
-	});
-	assignOptionalString(value.url, (text) => {
-		team.url = text;
-	});
-
-	return team.id || team.name || team.url ? team : undefined;
 }
 
 function normalizeSeries(value: unknown, warnings: string[]): WorkspaceSeries | undefined {

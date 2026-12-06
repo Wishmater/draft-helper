@@ -11,8 +11,10 @@ import type {
 	CounterOverride,
 	DraftPosition,
 	PickPreference,
+	TeamMembership,
 	Workspace,
-	WorkspacePlayer
+	WorkspacePlayer,
+	WorkspaceSide
 } from '../domain/workspace';
 import {
 	resolveCounterRules,
@@ -20,6 +22,7 @@ import {
 	type ResolvedCounterRule,
 	type ResolvedPickPreference
 } from './manual';
+import { rosterForSide } from '../workspace/view';
 
 export interface ManualReportHero extends ResolvedPickPreference {
 	/** Back-reference so editors can move, exclude, or delete the stored row. */
@@ -28,6 +31,7 @@ export interface ManualReportHero extends ResolvedPickPreference {
 
 export interface ManualReportPlayer {
 	player: WorkspacePlayer;
+	membership: TeamMembership;
 	heroes: ManualReportHero[];
 	excluded: PickPreference[];
 }
@@ -62,20 +66,16 @@ export interface ManualReport {
 }
 
 export function buildManualReport(workspace: Workspace): ManualReport {
-	const plannedPicks = sortPlayers(workspace.players.filter((player) => player.side === 'us')).map(
-		(player) => buildPlayerReport(workspace, player)
-	);
-	const opponentScout = sortPlayers(
-		workspace.players.filter((player) => player.side === 'opponent')
-	).map((player) => buildPlayerReport(workspace, player));
+	const plannedPicks = buildSideReport(workspace, 'us');
+	const opponentScout = buildSideReport(workspace, 'opponent');
 
-	const dangerBans = opponentScout.flatMap(({ player, heroes }) =>
+	const dangerBans = opponentScout.flatMap(({ player, membership, heroes }) =>
 		heroes.map((hero) => ({
 			heroId: hero.heroId,
 			heroName: heroDisplayName(hero.heroId, hero.heroName),
 			playerId: player.id,
 			playerName: player.name,
-			position: player.position,
+			position: membership.position,
 			order: hero.order,
 			note: hero.note
 		}))
@@ -129,11 +129,27 @@ export function buildManualReport(workspace: Workspace): ManualReport {
 	};
 }
 
-function buildPlayerReport(workspace: Workspace, player: WorkspacePlayer): ManualReportPlayer {
-	const preferences = workspace.preferences.filter(
-		(preference) => preference.playerId === player.id
+function buildSideReport(workspace: Workspace, side: WorkspaceSide): ManualReportPlayer[] {
+	return rosterForSide(workspace, side).map(({ player, membership }) =>
+		buildPlayerReport(workspace, player, membership)
 	);
-	const resolved = resolvePickPreferences(preferences);
+}
+
+function buildPlayerReport(
+	workspace: Workspace,
+	player: WorkspacePlayer,
+	membership: TeamMembership
+): ManualReportPlayer {
+	const preferences = workspace.preferences.filter(
+		(preference) =>
+			preference.playerId === player.id &&
+			(membership.position === undefined || preference.position === membership.position)
+	);
+	const resolved = resolvePickPreferences(
+		membership.position === undefined
+			? []
+			: preferences.filter((preference) => preference.position === membership.position)
+	);
 
 	const heroes = resolved.map((entry, index) => {
 		const stored = preferences.find(
@@ -156,12 +172,5 @@ function buildPlayerReport(workspace: Workspace, player: WorkspacePlayer): Manua
 		.sort((a, b) => a.preference.order - b.preference.order || a.index - b.index)
 		.map(({ preference }) => preference);
 
-	return { player, heroes, excluded };
-}
-
-function sortPlayers(players: readonly WorkspacePlayer[]): WorkspacePlayer[] {
-	return players
-		.map((player, index) => ({ player, index }))
-		.sort((a, b) => (a.player.position ?? 6) - (b.player.position ?? 6) || a.index - b.index)
-		.map(({ player }) => player);
+	return { player, membership, heroes, excluded };
 }

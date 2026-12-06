@@ -23,13 +23,7 @@
 		description: string;
 	} = $props();
 
-	const players = $derived.by(() =>
-		store.workspace.players
-			.filter((player) => player.side === side)
-			.map((player, index) => ({ player, index }))
-			.sort((a, b) => (a.player.position ?? 6) - (b.player.position ?? 6) || a.index - b.index)
-			.map(({ player }) => player)
-	);
+	const entries = $derived(store.rosterFor(side));
 
 	function commitName(player: WorkspacePlayer, event: Event): void {
 		const input = event.currentTarget as HTMLInputElement;
@@ -41,10 +35,16 @@
 		store.updatePlayer(player.id, { name });
 	}
 
-	function commitPosition(player: WorkspacePlayer, event: Event): void {
+	function commitPosition(
+		membershipId: string,
+		current: DraftPosition | undefined,
+		event: Event
+	): void {
 		const position = Number((event.currentTarget as HTMLSelectElement).value);
 		if (position >= 1 && position <= 5) {
-			store.updatePlayer(player.id, { position: position as DraftPosition });
+			store.setMembershipPosition(membershipId, position as DraftPosition);
+		} else {
+			(event.currentTarget as HTMLSelectElement).value = current?.toString() ?? '';
 		}
 	}
 
@@ -97,11 +97,11 @@
 			<p class="mt-1 max-w-md text-xs leading-relaxed text-muted">{description}</p>
 		</div>
 		<span class="rounded-full border border-line px-2 py-0.5 text-[0.62rem] text-muted">
-			{players.length} / 5 players
+			{entries.length} / 5 players
 		</span>
 	</div>
 
-	{#if players.length === 0}
+	{#if entries.length === 0}
 		<p
 			class="mt-4 rounded-lg border border-dashed border-line bg-surface-raised/40 p-3 text-sm text-muted"
 		>
@@ -109,7 +109,7 @@
 		</p>
 	{:else}
 		<ul class="mt-3 space-y-3">
-			{#each players as player, index (player.id)}
+			{#each entries as entry, index (entry.membership.id)}
 				<li class="rounded-lg border border-line-subtle bg-surface-raised/40 p-3">
 					<div
 						class="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2 sm:grid-cols-[minmax(0,1fr)_9rem_auto]"
@@ -118,29 +118,30 @@
 							<span class={labelClass}>Player {index + 1} name</span>
 							<input
 								class={`${nameInputClass} mt-0.5`}
-								value={player.name}
+								value={entry.player.name}
 								autocomplete="off"
-								onchange={(event) => commitName(player, event)}
+								onchange={(event) => commitName(entry.player, event)}
 							/>
 						</label>
 
 						<button
 							type="button"
 							class={`${iconButtonClass} mb-0.5 sm:order-3`}
-							aria-label={`Remove ${player.name} from ${title}`}
-							onclick={() => store.removePlayer(player.id)}
+							aria-label={`Remove ${entry.player.name} from ${title}`}
+							onclick={() => store.removeMembership(entry.membership.id)}
 						>
 							<span aria-hidden="true">×</span>
 						</button>
 
 						<label class="col-span-2 block sm:order-2 sm:col-span-1">
-							<span class={labelClass}>Position</span>
+							<span class={labelClass}>Position in this team</span>
 							<select
 								class={`${inputClass} mt-1`}
-								value={player.position ?? ''}
-								onchange={(event) => commitPosition(player, event)}
+								value={entry.membership.position ?? ''}
+								onchange={(event) =>
+									commitPosition(entry.membership.id, entry.membership.position, event)}
 							>
-								{#if player.position === undefined}
+								{#if entry.membership.position === undefined}
 									<option value="">Unassigned</option>
 								{/if}
 								{#each DRAFT_POSITIONS as position (position)}
@@ -161,10 +162,10 @@
 								<span class={labelClass}>GGD2L player ID</span>
 								<input
 									class={`${inputClass} mt-1`}
-									value={player.ggd2lPlayerId ?? ''}
+									value={entry.player.ggd2lPlayerId ?? ''}
 									autocomplete="off"
 									spellcheck="false"
-									onchange={(event) => commitGgd2l(player, event)}
+									onchange={(event) => commitGgd2l(entry.player, event)}
 								/>
 							</label>
 
@@ -176,8 +177,8 @@
 									inputmode="numeric"
 									min="0"
 									step="1"
-									value={player.openDotaAccountId ?? ''}
-									onchange={(event) => commitOpenDota(player, event)}
+									value={entry.player.openDotaAccountId ?? ''}
+									onchange={(event) => commitOpenDota(entry.player, event)}
 								/>
 							</label>
 
@@ -185,29 +186,29 @@
 								<span class={labelClass}>Player note</span>
 								<input
 									class={`${inputClass} mt-1`}
-									value={player.note ?? ''}
+									value={entry.player.note ?? ''}
 									placeholder="Optional scouting note"
-									oninput={(event) => commitNote(player, event)}
+									oninput={(event) => commitNote(entry.player, event)}
 								/>
 							</label>
 						</div>
 
-						{#if player.ggd2lPlayerId || player.openDotaAccountId !== undefined}
+						{#if entry.player.ggd2lPlayerId || entry.player.openDotaAccountId !== undefined}
 							<div class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
-								{#if player.ggd2lPlayerId}
+								{#if entry.player.ggd2lPlayerId}
 									<a
 										class="text-info hover:text-ink"
-										href={ggd2lUrl(player)}
+										href={ggd2lUrl(entry.player)}
 										target="_blank"
 										rel="external noreferrer"
 									>
 										GGD2L profile ↗
 									</a>
 								{/if}
-								{#if player.openDotaAccountId !== undefined}
+								{#if entry.player.openDotaAccountId !== undefined}
 									<a
 										class="text-info hover:text-ink"
-										href={openDotaUrl(player)}
+										href={openDotaUrl(entry.player)}
 										target="_blank"
 										rel="external noreferrer"
 									>
@@ -222,7 +223,7 @@
 		</ul>
 	{/if}
 
-	{#if players.length < 5}
+	{#if entries.length < 5}
 		<button
 			type="button"
 			class={`${buttonSecondaryClass} mt-3`}
@@ -235,7 +236,7 @@
 		<p class="mt-3 text-xs text-muted">Five-player roster complete.</p>
 	{/if}
 
-	{#if side === 'opponent' && players.length > 0}
+	{#if side === 'opponent' && entries.length > 0}
 		<p class="mt-3 border-t border-line-subtle pt-2 text-[0.68rem] text-muted">
 			Danger bans come from the ordered hero lists you add in the opponent scout below.
 		</p>

@@ -8,14 +8,59 @@ const NOW = '2026-12-06T12:00:00.000Z';
 function workspace(): Workspace {
 	return {
 		...createEmptyWorkspace({ id: 'workspace-1', name: 'League prep', now: NOW }),
-		ourTeam: { name: 'Our Team' },
-		opponentTeam: { name: 'Opponent Team' },
-		nextSeries: { label: 'Week 5' },
+		teams: [
+			{ id: 'team-us', name: 'Our Team' },
+			{ id: 'team-opp', name: 'Opponent Team' }
+		],
+		matchups: [
+			{
+				id: 'matchup-manual',
+				contextId: 'context-manual',
+				ourTeamId: 'team-us',
+				opponentTeamId: 'team-opp',
+				nextSeries: { label: 'Week 5' }
+			}
+		],
+		activeMatchupId: 'matchup-manual',
 		players: [
-			{ id: 'opp-2', name: 'Delta', side: 'opponent', position: 2 },
-			{ id: 'us-2', name: 'Bravo', side: 'us', position: 2 },
-			{ id: 'opp-1', name: 'Charlie', side: 'opponent', position: 1 },
-			{ id: 'us-1', name: 'Alpha', side: 'us', position: 1 }
+			{ id: 'opp-2', name: 'Delta' },
+			{ id: 'us-2', name: 'Bravo' },
+			{ id: 'opp-1', name: 'Charlie' },
+			{ id: 'us-1', name: 'Alpha' }
+		],
+		memberships: [
+			{
+				id: 'member-opp-2',
+				playerId: 'opp-2',
+				teamId: 'team-opp',
+				contextId: 'context-manual',
+				position: 2,
+				source: 'manual'
+			},
+			{
+				id: 'member-us-2',
+				playerId: 'us-2',
+				teamId: 'team-us',
+				contextId: 'context-manual',
+				position: 2,
+				source: 'manual'
+			},
+			{
+				id: 'member-opp-1',
+				playerId: 'opp-1',
+				teamId: 'team-opp',
+				contextId: 'context-manual',
+				position: 1,
+				source: 'manual'
+			},
+			{
+				id: 'member-us-1',
+				playerId: 'us-1',
+				teamId: 'team-us',
+				contextId: 'context-manual',
+				position: 1,
+				source: 'manual'
+			}
 		],
 		preferences: [
 			{

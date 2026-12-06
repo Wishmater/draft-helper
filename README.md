@@ -5,18 +5,21 @@ architecture plan lives in [plan.md](https://github.com/Wishmater/draft-helper/b
 
 ## Status
 
-Foundation, GGD2L parser spike, the complete manual report workflow, and the
-shared OpenDota provider cache. This build contains the SvelteKit application
-shell, the Tailwind design tokens, the normalized domain types, a tested HTML
-parser for public GGD2L player, team, and match pages, a versioned local workspace
-schema, a typed OpenDota client with validation/timeouts/rate-limit handling, and
-a PostgreSQL + Drizzle cache for player history and hero constants. Local
-development uses persistent PGlite; Vercel uses Neon.
+Foundation, GGD2L parser spike, the complete manual report workflow, the shared
+provider cache, and the Task 06A one-ID GGD2L roster import. This build contains
+the SvelteKit application shell, the Tailwind design tokens, normalized domain
+types, a tested HTML parser for public GGD2L player, team, and match pages, a
+versioned local workspace schema, a typed OpenDota client with
+validation/timeouts/rate-limit handling, and a PostgreSQL + Drizzle cache for
+OpenDota and GGD2L pages. Local development uses persistent PGlite; Vercel uses
+Neon.
 
-The home page remains a no-login manual workspace: rosters and positions, ordered
-pick pools, exclusions, opponent scouting, danger bans, manual protect bans,
-overrides, notes, and browser-local persistence. GGD2L auto-import, inferred
-scoring, accounts, and live drafting are intentionally not included yet.
+The home page remains a no-login workspace. It stores global player identities,
+competition contexts, team-specific memberships and positions, ordered per-player
+and per-position hero pools, exclusions, opponent scouting, danger bans, manual
+protect bans, overrides, notes, and browser-local persistence. One explicit GGD2L
+import fills both current rosters and source IDs; durable league match history,
+inferred scoring, accounts, and live drafting are intentionally not included yet.
 
 ## Development
 
@@ -48,7 +51,35 @@ without `DATABASE_URL` fails with a clear configuration error. PGlite is rejecte
 on Vercel because the deployed filesystem is not persistent.
 
 The manual workspace does not read the cache backend or call OpenDota, so it keeps
-working without PGlite files, a database, or provider credentials.
+working without PGlite files, a database, or provider credentials. A GGD2L import
+uses the same explicit cache backend for its public HTML pages.
+
+## GGD2L roster import
+
+- Paste a bare GGD2L player id or a public `https://us.ggd2l.com/players/<id>`
+  profile URL into the setup panel.
+- The server reads the player page, current team, next-series page, opponent
+  team, and one page per roster member to find source/OpenDota ids. That is at
+  most 14 targeted public-page requests, concurrency 4, with a 10-second timeout.
+- Player, team, and match pages are cached for 15 minutes in the shared
+  PGlite/Neon cache. Repeating an import within that window makes no upstream
+  requests; an upstream failure can serve the last cached page as stale.
+- Only public routes are addressable. `/api`, `/admin`, `/me`, and other
+  `robots.txt` disallows cannot be requested through the importer.
+- Players are global identities. Positions and roster membership belong to a
+  team inside a competition context, while manual hero pools are per player and
+  position and follow that player across teams.
+- Imports are non-destructive: they upsert only the imported context's
+  memberships, preserve manual names/notes/positions/preferences/counters/
+  overrides, and keep other saved contexts untouched. A missing opponent,
+  season, changed markup, or missing OpenDota id returns partial warnings and the
+  roster editors remain available for manual completion.
+- Full match-level league history is deliberately not stored in `localStorage`
+  by this task; that durable PGlite/Neon ingestion is Task 6B.
+
+The local workspace schema is version 3. Loading a schema-2 workspace migrates
+each old side/position into an initial manual context membership without deleting
+existing players, notes, preferences, counters, overrides, or GGD2L/OpenDota ids.
 
 ## Database setup and migrations
 
@@ -109,8 +140,10 @@ shared cache table is `provider_cache`. The memory backend has no migrations.
 
 ### GGD2L (public league pages)
 
-- **Used for:** optional league/team/player discovery through public HTML pages. No login is required for the parser.
+- **Used for:** optional one-ID roster import and league/team/player discovery through public HTML pages. No login is required for the parser.
 - **Rules:** `robots.txt` disallows `/api`, so the adapter must not use private/disallowed endpoints. Do not bulk-crawl; use targeted, cached reads.
+- **Budget:** one import makes at most 14 public-page requests with concurrency 4. Player/team/match pages are cached for 15 minutes in the same PGlite/Neon cache as OpenDota.
+- **Fallback:** any missing season, opponent, roster, or OpenDota id is reported as a partial warning. Manual team/player/position entry stays available and imports never overwrite manual rules.
 
 ### Vercel (deployment)
 
@@ -120,6 +153,7 @@ shared cache table is `provider_cache`. The memory backend has no migrations.
 
 ## Provider cache and OpenDota
 
+- GGD2L player/team/match pages are fresh for 15 minutes.
 - Player match windows are fresh for 6 hours; hero constants are fresh for 7 days.
 - Repeated fresh requests are served from the cache. Concurrent requests for the
   same key are coalesced.
@@ -155,14 +189,14 @@ npm run db:migrate   # apply migrations to PGlite locally or Neon when selected
 
 ## Layout
 
-- `src/routes/` — layout, global tokens, and the manual workspace/report page
-- `src/lib/components/` — roster, hero-pool, and counter editors plus shared styles
-- `src/lib/domain/` — normalized provider types, manual workspace schema, local hero catalogue
+- `src/routes/` — layout, the workspace/report page, and the narrow GGD2L import endpoint
+- `src/lib/components/` — GGD2L import, roster, hero-pool, and counter editors plus shared styles
+- `src/lib/domain/` — normalized provider/import types, global workspace schema, local hero catalogue
 - `src/lib/recommendations/` — pure manual resolution and the manual report view model
-- `src/lib/workspace/` — pure manual workspace edits (order, exclusions, counters)
+- `src/lib/workspace/` — pure workspace edits, membership/context selectors, and import merge
 - `src/lib/state/` — the reactive browser workspace store
-- `src/lib/storage/local/` — versioned anonymous workspace serialization and `localStorage`
-- `src/lib/server/providers/ggd2l/` — provider interface, public-page parsers, and fixtures
+- `src/lib/storage/local/` — versioned anonymous workspace serialization, validation, migration, and `localStorage`
+- `src/lib/server/providers/ggd2l/` — provider client/interface, public-page parsers, import orchestration, and fixtures
 - `src/lib/server/providers/opendota/` — typed client, validation, and history normalization
 - `src/lib/server/storage/db/` — Drizzle schema, PGlite/Neon connections, backend selection, cache store, and cache policy
 - `drizzle/` — committed SQL migrations and Drizzle metadata

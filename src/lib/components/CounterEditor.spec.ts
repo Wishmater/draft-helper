@@ -65,7 +65,15 @@ describe('CounterEditor', () => {
 			report({
 				plannedPicks: [
 					{
-						player: { id: 'us-1', name: 'Alpha', side: 'us', position: 1 },
+						player: { id: 'us-1', name: 'Alpha' },
+						membership: {
+							id: 'member-us-1',
+							playerId: 'us-1',
+							teamId: 'team-us',
+							contextId: 'context-manual',
+							position: 1,
+							source: 'manual'
+						},
 						heroes: [
 							{
 								playerId: 'us-1',
