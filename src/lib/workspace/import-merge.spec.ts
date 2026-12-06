@@ -302,12 +302,12 @@ describe('applyGgd2lImport', () => {
 			first,
 			result({
 				context: { sourceId: 'season-3', name: 'Season 3' },
-				player: player('other-profile', 'Alpha Manual', 111, 3),
+				player: player('other-profile', 'Alpha', 111, 3),
 				ourTeam: { id: 'team-3', name: 'New Team', url: 'https://us.ggd2l.com/teams/team-3' },
 				ourRoster: {
 					team: { id: 'team-3', name: 'New Team', url: 'https://us.ggd2l.com/teams/team-3' },
 					history: [],
-					players: [player('other-profile', 'Alpha Manual', 111, 3)]
+					players: [player('other-profile', 'Alpha', 111, 3)]
 				},
 				opponentTeam: undefined,
 				opponentRoster: undefined,
@@ -317,12 +317,22 @@ describe('applyGgd2lImport', () => {
 		).workspace;
 
 		const openDotaPlayer = second.players.find((candidate) => candidate.openDotaAccountId === 111);
-		if (!openDotaPlayer) throw new Error('Expected the OpenDota-only identity');
+		const ggd2lPlayer = second.players.find((candidate) => candidate.ggd2lPlayerId === 'profile-1');
+		if (!openDotaPlayer || !ggd2lPlayer) throw new Error('Expected both split identities');
 		second.players = second.players.map((candidate) =>
 			candidate.id === openDotaPlayer.id ? { ...candidate, note: 'Manual split note' } : candidate
 		);
 		second.preferences = [
 			...second.preferences,
+			{
+				id: 'pref-canonical',
+				playerId: ggd2lPlayer.id,
+				position: 3,
+				heroId: 13,
+				order: 0,
+				source: 'manual',
+				note: 'Canonical pool'
+			},
 			{
 				id: 'pref-split',
 				playerId: openDotaPlayer.id,
@@ -348,11 +358,140 @@ describe('applyGgd2lImport', () => {
 				(membership) => membership.playerId === players[0]?.id
 			)
 		).toHaveLength(2);
-		expect(
-			reconciled.workspace.preferences.find((preference) => preference.id === 'pref-split')
-				?.playerId
-		).toBe(players[0]?.id);
+		const mergedPreference = reconciled.workspace.preferences.find(
+			(preference) => preference.id === 'pref-canonical'
+		);
+		expect(mergedPreference?.playerId).toBe(players[0]?.id);
+		expect(mergedPreference?.note).toBe('Canonical pool · Manual split pool');
 		expect(reconciled.summary.warnings.join(' ')).toContain('Merged');
+	});
+
+	it('re-points duplicate memberships without touching a teammate in the same context/team', () => {
+		const base = createEmptyWorkspace({ id: 'split-team', name: 'Split team', now: NOW });
+		const setup: Workspace = {
+			...base,
+			contexts: [{ id: 'context-ggd2l', source: 'ggd2l', sourceId: 'season-2', name: 'Season 2' }],
+			teams: [{ id: 'team-local', sourceId: 'team-1', name: 'Our Team' }],
+			players: [
+				{ id: 'canonical', name: 'Alpha', ggd2lPlayerId: 'profile-1' },
+				{ id: 'duplicate', name: 'Alpha', openDotaAccountId: 111 },
+				{ id: 'teammate', name: 'Mate' }
+			],
+			memberships: [
+				{
+					id: 'member-duplicate',
+					playerId: 'duplicate',
+					teamId: 'team-local',
+					contextId: 'context-ggd2l',
+					position: 2,
+					source: 'manual'
+				},
+				{
+					id: 'member-teammate',
+					playerId: 'teammate',
+					teamId: 'team-local',
+					contextId: 'context-ggd2l',
+					position: 4,
+					source: 'manual'
+				}
+			]
+		};
+
+		const merged = applyGgd2lImport(setup, result(), { now: NOW }).workspace;
+
+		const canonicalMembership = merged.memberships.find(
+			(membership) => membership.playerId === 'canonical'
+		);
+		const teammateMembership = merged.memberships.find(
+			(membership) => membership.playerId === 'teammate'
+		);
+		expect(canonicalMembership).toMatchObject({ position: 2, source: 'manual' });
+		expect(teammateMembership).toEqual(setup.memberships[1]);
+	});
+
+	it('stops a split-identity merge when both names are nonempty and differ', () => {
+		const base = createEmptyWorkspace({ id: 'name-conflict', name: 'Name conflict', now: NOW });
+		const setup: Workspace = {
+			...base,
+			contexts: [{ id: 'context-ggd2l', source: 'ggd2l', sourceId: 'season-2', name: 'Season 2' }],
+			teams: [{ id: 'team-local', sourceId: 'team-1', name: 'Our Team' }],
+			players: [
+				{ id: 'canonical', name: 'Alpha', ggd2lPlayerId: 'profile-1' },
+				{ id: 'duplicate', name: 'Manual Alpha', openDotaAccountId: 111, note: 'Manual note' }
+			],
+			memberships: [
+				{
+					id: 'member-duplicate',
+					playerId: 'duplicate',
+					teamId: 'team-local',
+					contextId: 'context-ggd2l',
+					position: 2,
+					source: 'manual'
+				}
+			],
+			preferences: [
+				{
+					id: 'pref-duplicate',
+					playerId: 'duplicate',
+					position: 2,
+					heroId: 10,
+					order: 0,
+					source: 'manual',
+					note: 'Manual pool'
+				}
+			]
+		};
+
+		const merged = applyGgd2lImport(setup, result(), { now: NOW });
+
+		expect(
+			merged.workspace.players.filter(
+				(entry) => entry.id === 'canonical' || entry.id === 'duplicate'
+			)
+		).toEqual(setup.players);
+		expect(merged.workspace.memberships.find((entry) => entry.id === 'member-duplicate')).toEqual(
+			setup.memberships[0]
+		);
+		expect(merged.workspace.memberships.some((entry) => entry.playerId === 'canonical')).toBe(
+			false
+		);
+		expect(merged.workspace.preferences).toContainEqual(setup.preferences[0]);
+		expect(merged.summary.warnings.join(' ')).toContain('Conflicting names');
+	});
+
+	it('keeps both matchups for the same series imported from opposite team perspectives', () => {
+		const first = applyGgd2lImport(workspace(), result(), { now: NOW }).workspace;
+
+		const opposite = applyGgd2lImport(
+			first,
+			result({
+				ourTeam: { id: 'team-2', name: 'Opponent Team', url: 'https://us.ggd2l.com/teams/team-2' },
+				opponentTeam: {
+					id: 'team-1',
+					name: 'Our Team',
+					url: 'https://us.ggd2l.com/teams/team-1'
+				},
+				ourRoster: {
+					team: { id: 'team-2', name: 'Opponent Team', url: 'https://us.ggd2l.com/teams/team-2' },
+					history: [],
+					players: [player('player-3', 'Charlie', 333, 1)]
+				},
+				opponentRoster: {
+					team: { id: 'team-1', name: 'Our Team', url: 'https://us.ggd2l.com/teams/team-1' },
+					history: [],
+					players: [player('profile-1', 'Alpha', 111, 1)]
+				}
+			}),
+			{ now: '2026-12-06T13:00:00.000Z' }
+		);
+
+		const contextMatchups = opposite.workspace.matchups.filter(
+			(matchup) => matchup.contextId === opposite.summary.contextId
+		);
+		expect(contextMatchups).toHaveLength(2);
+		expect(contextMatchups.map((matchup) => matchup.ourTeamId)).toHaveLength(2);
+		expect(new Set(contextMatchups.map((matchup) => matchup.ourTeamId)).size).toBe(2);
+		expect(contextMatchups.map((matchup) => matchup.opponentTeamId)).toHaveLength(2);
 	});
 
 	it('keeps unknown-season imports isolated when their context keys differ', () => {

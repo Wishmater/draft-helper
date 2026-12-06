@@ -100,6 +100,11 @@ export function applyGgd2lImport(
 		for (const imported of roster.players) {
 			const player = upsertPlayer(workspace, imported);
 			workspace = player.workspace;
+			if (player.conflict) {
+				warnings.push(player.conflict);
+				continue;
+			}
+			if (!player.player) continue;
 			if (player.created) playersAdded += 1;
 			else if (player.changed) playersUpdated += 1;
 			if (player.warning) warnings.push(player.warning);
@@ -201,10 +206,11 @@ function upsertPlayer(
 	imported: Ggd2lImportPlayer
 ): {
 	workspace: Workspace;
-	player: WorkspacePlayer;
+	player?: WorkspacePlayer;
 	created: boolean;
 	changed: boolean;
 	warning?: string;
+	conflict?: string;
 } {
 	const matches = workspace.players.filter(
 		(player) =>
@@ -240,6 +246,16 @@ function upsertPlayer(
 	let warning: string | undefined;
 	const duplicates = matches.filter((player) => player.id !== existing?.id);
 	if (duplicates.length > 0) {
+		const conflicting = duplicates.find((duplicate) => namesDiffer(existing?.name, duplicate.name));
+		if (conflicting) {
+			return {
+				workspace,
+				created: false,
+				changed: false,
+				conflict: `Conflicting names for the linked GGD2L/OpenDota identity: "${existing.name}" and "${conflicting.name}". That player's identity was left unchanged; rename or link it manually before re-importing.`
+			};
+		}
+
 		const reconciled = reconcileDuplicatePlayers(workspace, existing, duplicates);
 		workspace = reconciled.workspace;
 		existing = reconciled.player;
@@ -282,6 +298,12 @@ function upsertPlayer(
 		changed,
 		...(warning ? { warning } : {})
 	};
+}
+
+function namesDiffer(a: string | undefined, b: string | undefined): boolean {
+	const left = a?.trim();
+	const right = b?.trim();
+	return Boolean(left && right && left !== right);
 }
 
 /**
@@ -336,7 +358,9 @@ function reconcileDuplicatePlayers(
 		)) {
 			const targetIndex = memberships.findIndex(
 				(candidate) =>
-					candidate.contextId === membership.contextId && candidate.teamId === membership.teamId
+					candidate.playerId === canonical.id &&
+					candidate.contextId === membership.contextId &&
+					candidate.teamId === membership.teamId
 			);
 			if (targetIndex >= 0) {
 				const target = memberships[targetIndex];
@@ -394,14 +418,22 @@ function mergeMembership(a: TeamMembership, b: TeamMembership): TeamMembership {
 function mergePreference(a: PickPreference, b: PickPreference): PickPreference {
 	const chosen = a.source !== 'manual' && b.source === 'manual' ? b : a;
 	const other = chosen === a ? b : a;
+	const note = combineNotes(chosen.note, other.note);
 	const preference: PickPreference = {
 		...chosen,
 		playerId: a.playerId,
-		...((chosen.note ?? other.note) ? { note: chosen.note ?? other.note } : {})
+		...(note ? { note } : {})
 	};
 	if (a.excluded === true || b.excluded === true) preference.excluded = true;
 	else delete preference.excluded;
 	return preference;
+}
+
+function combineNotes(a: string | undefined, b: string | undefined): string | undefined {
+	const notes = [a?.trim(), b?.trim()].filter(
+		(note, index, all): note is string => Boolean(note) && all.indexOf(note) === index
+	);
+	return notes.length > 0 ? notes.join(' · ') : undefined;
 }
 
 function upsertMembership(
@@ -473,7 +505,11 @@ function upsertMatchup(
 	const seriesId = result.nextSeries?.id;
 
 	let existing = seriesId
-		? candidates.find((matchup) => matchup.nextSeries?.id === seriesId)
+		? candidates.find(
+				(matchup) =>
+					matchup.nextSeries?.id === seriesId &&
+					compatibleSeriesMatchup(matchup, ourTeamId, opponentTeamId, workspace)
+			)
 		: undefined;
 	existing ??= candidates.find(
 		(matchup) => !matchup.nextSeries?.id && matchup.ourTeamId === ourTeamId
@@ -523,6 +559,18 @@ function upsertMatchup(
 		workspace: { ...workspace, matchups: [...workspace.matchups, matchup] },
 		matchup
 	};
+}
+
+function compatibleSeriesMatchup(
+	matchup: WorkspaceMatchup,
+	ourTeamId: string | undefined,
+	opponentTeamId: string | undefined,
+	workspace: Workspace
+): boolean {
+	if (matchup.ourTeamId !== ourTeamId) return false;
+	if (!opponentTeamId || !matchup.opponentTeamId) return true;
+	if (matchup.opponentTeamId === opponentTeamId) return true;
+	return isManualTeam(workspace, matchup.opponentTeamId);
 }
 
 function hasTeamPair(
