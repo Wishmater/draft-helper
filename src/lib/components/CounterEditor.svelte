@@ -103,7 +103,8 @@
 
 	{#if plannedOptions.length === 0}
 		<p class="mt-4 rounded-lg border border-dashed border-line p-3 text-sm text-muted">
-			Add at least one planned pick before writing protect bans.
+			Add at least one planned pick to create new counters. Existing protect bans and overrides stay
+			listed below.
 		</p>
 	{:else}
 		<div class="mt-4 grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
@@ -144,111 +145,119 @@
 		{#if duplicateCounter}
 			<p class="mt-1 text-[0.68rem] text-muted">That counter is already in this list.</p>
 		{/if}
+	{/if}
 
-		{#if report.protectGroups.length === 0}
-			<p class="mt-4 rounded-lg border border-dashed border-line p-3 text-sm text-muted">
-				No protect bans yet. Add the first enemy counter above.
+	{#if report.protectGroups.length === 0}
+		<p class="mt-4 rounded-lg border border-dashed border-line p-3 text-sm text-muted">
+			{plannedOptions.length === 0
+				? 'No protect bans are stored for this workspace.'
+				: 'No protect bans yet. Add the first enemy counter above.'}
+		</p>
+	{:else}
+		<div class="mt-4 space-y-3">
+			{#each report.protectGroups as group (group.plannedHeroId)}
+				<div class="rounded-lg border border-line-subtle bg-surface-raised/40 p-3">
+					<div class="flex flex-wrap items-center gap-2">
+						<h4 class="font-display text-base tracking-wide text-ink uppercase">
+							Protect {group.plannedHeroName}
+						</h4>
+						<span class={badgeManualClass}>{group.counters.length} counters</span>
+						{#if !plannedHeroIds.includes(group.plannedHeroId)}
+							<span class="rounded-full border border-line px-2 py-0.5 text-[0.62rem] text-muted">
+								Not in current picks
+							</span>
+						{/if}
+					</div>
+
+					<ol class="mt-2 space-y-2">
+						{#each group.counters as counter, index (counter.ruleId)}
+							<li class="rounded-md border border-line-subtle bg-surface/70 p-2">
+								<div class="flex flex-wrap items-center gap-2">
+									<span
+										class="grid size-6 shrink-0 place-items-center rounded bg-info/15 font-display text-xs text-info"
+										aria-hidden="true"
+									>
+										{index + 1}
+									</span>
+									<span class="min-w-0 flex-1 basis-32 text-sm font-medium break-words text-ink">
+										{counter.enemyHeroName}
+									</span>
+									<span class={badgeManualClass}>
+										{counter.source === 'manual' ? 'Manual' : 'Matchup data'}
+									</span>
+									{#if dangerHeroIds.includes(counter.enemyHeroId)}
+										<span class={badgeDangerClass}>Also danger ban</span>
+									{/if}
+
+									<div class="flex items-center gap-1">
+										<button
+											type="button"
+											class={iconButtonClass}
+											disabled={index === 0}
+											aria-label={`Move ${counter.enemyHeroName} counter up against ${group.plannedHeroName}`}
+											onclick={() => store.moveCounterRule(counter.ruleId, 'up')}
+										>
+											<span aria-hidden="true">↑</span>
+										</button>
+										<button
+											type="button"
+											class={iconButtonClass}
+											disabled={index === group.counters.length - 1}
+											aria-label={`Move ${counter.enemyHeroName} counter down against ${group.plannedHeroName}`}
+											onclick={() => store.moveCounterRule(counter.ruleId, 'down')}
+										>
+											<span aria-hidden="true">↓</span>
+										</button>
+										<button
+											type="button"
+											class={iconButtonClass}
+											aria-label={`Remove ${counter.enemyHeroName} counter against ${group.plannedHeroName}`}
+											onclick={() => store.removeCounterRule(counter.ruleId)}
+										>
+											<span aria-hidden="true">×</span>
+										</button>
+									</div>
+								</div>
+
+								<label class="mt-1.5 block">
+									<span class="sr-only">
+										Note for {counter.enemyHeroName} countering {group.plannedHeroName}
+									</span>
+									<input
+										class={`${inputClass} min-h-8 py-1 text-xs`}
+										value={counter.note ?? ''}
+										placeholder="Why it counters our pick (optional)"
+										oninput={(event) =>
+											store.updateCounterRuleNote(counter.ruleId, event.currentTarget.value)}
+									/>
+								</label>
+							</li>
+						{/each}
+					</ol>
+				</div>
+			{/each}
+		</div>
+	{/if}
+
+	<div class="mt-5 border-t border-line-subtle pt-4">
+		<div class="flex flex-wrap items-start justify-between gap-2">
+			<div>
+				<h4 class="font-display text-sm tracking-wide text-ink uppercase">
+					Suppressed data counters
+				</h4>
+				<p class="mt-1 max-w-xl text-xs leading-relaxed text-muted">
+					An override hides a matching data-derived counter once matchup data is available. It never
+					removes a manual rule above.
+				</p>
+			</div>
+			<span class={badgeManualClass}>Overrides</span>
+		</div>
+
+		{#if plannedOptions.length === 0}
+			<p class="mt-3 rounded-lg border border-dashed border-line p-3 text-sm text-muted">
+				Add a planned pick to create new overrides. Existing overrides stay listed below.
 			</p>
 		{:else}
-			<div class="mt-4 space-y-3">
-				{#each report.protectGroups as group (group.plannedHeroId)}
-					<div class="rounded-lg border border-line-subtle bg-surface-raised/40 p-3">
-						<div class="flex flex-wrap items-center gap-2">
-							<h4 class="font-display text-base tracking-wide text-ink uppercase">
-								Protect {group.plannedHeroName}
-							</h4>
-							<span class={badgeManualClass}>{group.counters.length} counters</span>
-							{#if !plannedHeroIds.includes(group.plannedHeroId)}
-								<span class="rounded-full border border-line px-2 py-0.5 text-[0.62rem] text-muted">
-									Not in current picks
-								</span>
-							{/if}
-						</div>
-
-						<ol class="mt-2 space-y-2">
-							{#each group.counters as counter, index (counter.ruleId)}
-								<li class="rounded-md border border-line-subtle bg-surface/70 p-2">
-									<div class="flex flex-wrap items-center gap-2">
-										<span
-											class="grid size-6 shrink-0 place-items-center rounded bg-info/15 font-display text-xs text-info"
-											aria-hidden="true"
-										>
-											{index + 1}
-										</span>
-										<span class="min-w-0 flex-1 basis-32 text-sm font-medium break-words text-ink">
-											{counter.enemyHeroName}
-										</span>
-										<span class={badgeManualClass}>
-											{counter.source === 'manual' ? 'Manual' : 'Matchup data'}
-										</span>
-										{#if dangerHeroIds.includes(counter.enemyHeroId)}
-											<span class={badgeDangerClass}>Also danger ban</span>
-										{/if}
-
-										<div class="flex items-center gap-1">
-											<button
-												type="button"
-												class={iconButtonClass}
-												disabled={index === 0}
-												aria-label={`Move ${counter.enemyHeroName} counter up against ${group.plannedHeroName}`}
-												onclick={() => store.moveCounterRule(counter.ruleId, 'up')}
-											>
-												<span aria-hidden="true">↑</span>
-											</button>
-											<button
-												type="button"
-												class={iconButtonClass}
-												disabled={index === group.counters.length - 1}
-												aria-label={`Move ${counter.enemyHeroName} counter down against ${group.plannedHeroName}`}
-												onclick={() => store.moveCounterRule(counter.ruleId, 'down')}
-											>
-												<span aria-hidden="true">↓</span>
-											</button>
-											<button
-												type="button"
-												class={iconButtonClass}
-												aria-label={`Remove ${counter.enemyHeroName} counter against ${group.plannedHeroName}`}
-												onclick={() => store.removeCounterRule(counter.ruleId)}
-											>
-												<span aria-hidden="true">×</span>
-											</button>
-										</div>
-									</div>
-
-									<label class="mt-1.5 block">
-										<span class="sr-only">
-											Note for {counter.enemyHeroName} countering {group.plannedHeroName}
-										</span>
-										<input
-											class={`${inputClass} min-h-8 py-1 text-xs`}
-											value={counter.note ?? ''}
-											placeholder="Why it counters our pick (optional)"
-											oninput={(event) =>
-												store.updateCounterRuleNote(counter.ruleId, event.currentTarget.value)}
-										/>
-									</label>
-								</li>
-							{/each}
-						</ol>
-					</div>
-				{/each}
-			</div>
-		{/if}
-
-		<div class="mt-5 border-t border-line-subtle pt-4">
-			<div class="flex flex-wrap items-start justify-between gap-2">
-				<div>
-					<h4 class="font-display text-sm tracking-wide text-ink uppercase">
-						Suppressed data counters
-					</h4>
-					<p class="mt-1 max-w-xl text-xs leading-relaxed text-muted">
-						An override hides a matching data-derived counter once matchup data is available. It
-						never removes a manual rule above.
-					</p>
-				</div>
-				<span class={badgeManualClass}>Overrides</span>
-			</div>
-
 			<div class="mt-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
 				<label class="block">
 					<span class={labelClass}>Planned hero</span>
@@ -288,47 +297,47 @@
 			{#if duplicateOverride}
 				<p class="mt-1 text-[0.68rem] text-muted">That override already exists.</p>
 			{/if}
+		{/if}
 
-			{#if report.overrides.length === 0}
-				<p class="mt-3 text-xs text-muted">
-					No overrides yet. Manual rules remain the only protect bans until provider data arrives.
-				</p>
-			{:else}
-				<ul class="mt-3 space-y-2">
-					{#each report.overrides as override (override.id)}
-						<li class="rounded-md border border-line-subtle bg-surface/70 p-2">
-							<div class="flex flex-wrap items-center gap-2">
-								<span class="min-w-0 flex-1 text-xs text-muted">
-									Hide <span class="text-ink">{heroDisplayName(override.enemyHeroId)}</span>
-									vs {heroDisplayName(override.plannedHeroId)}
-								</span>
-								<span class={badgeManualClass}>Data only</span>
-								<button
-									type="button"
-									class={`${iconButtonClass} size-7`}
-									aria-label={`Remove override hiding ${heroDisplayName(override.enemyHeroId)}`}
-									onclick={() => store.removeCounterOverride(override.id)}
-								>
-									<span aria-hidden="true">×</span>
-								</button>
-							</div>
-							<label class="mt-1.5 block">
-								<span class="sr-only">
-									Note for hiding {heroDisplayName(override.enemyHeroId)} against
-									{heroDisplayName(override.plannedHeroId)}
-								</span>
-								<input
-									class={`${inputClass} min-h-8 py-1 text-xs`}
-									value={override.note ?? ''}
-									placeholder="Why this data counter is wrong (optional)"
-									oninput={(event) =>
-										store.updateCounterOverrideNote(override.id, event.currentTarget.value)}
-								/>
-							</label>
-						</li>
-					{/each}
-				</ul>
-			{/if}
-		</div>
-	{/if}
+		{#if report.overrides.length === 0}
+			<p class="mt-3 text-xs text-muted">
+				No overrides yet. Manual rules remain the only protect bans until provider data arrives.
+			</p>
+		{:else}
+			<ul class="mt-3 space-y-2">
+				{#each report.overrides as override (override.id)}
+					<li class="rounded-md border border-line-subtle bg-surface/70 p-2">
+						<div class="flex flex-wrap items-center gap-2">
+							<span class="min-w-0 flex-1 text-xs text-muted">
+								Hide <span class="text-ink">{heroDisplayName(override.enemyHeroId)}</span>
+								vs {heroDisplayName(override.plannedHeroId)}
+							</span>
+							<span class={badgeManualClass}>Data only</span>
+							<button
+								type="button"
+								class={`${iconButtonClass} size-7`}
+								aria-label={`Remove override hiding ${heroDisplayName(override.enemyHeroId)}`}
+								onclick={() => store.removeCounterOverride(override.id)}
+							>
+								<span aria-hidden="true">×</span>
+							</button>
+						</div>
+						<label class="mt-1.5 block">
+							<span class="sr-only">
+								Note for hiding {heroDisplayName(override.enemyHeroId)} against
+								{heroDisplayName(override.plannedHeroId)}
+							</span>
+							<input
+								class={`${inputClass} min-h-8 py-1 text-xs`}
+								value={override.note ?? ''}
+								placeholder="Why this data counter is wrong (optional)"
+								oninput={(event) =>
+									store.updateCounterOverrideNote(override.id, event.currentTarget.value)}
+							/>
+						</label>
+					</li>
+				{/each}
+			</ul>
+		{/if}
+	</div>
 </section>
