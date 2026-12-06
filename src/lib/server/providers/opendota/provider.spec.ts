@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createMemoryCacheStore } from '../../storage/db/cache-store';
+import { PROVIDER_CACHE_SCHEMA_VERSION } from '../../storage/db/schema';
+import { OpenDotaClient } from './client';
 import { DefaultOpenDotaProvider, type OpenDotaClientLike } from './provider';
 import type { OpenDotaMatch } from './types';
 
 const ACCOUNT_ID = 70388657;
 const T0 = new Date('2026-12-06T12:00:00.000Z');
 const T1 = new Date('2026-12-06T20:00:00.000Z');
+const LATER = new Date('2026-12-20T12:00:00.000Z');
 
 const MATCH: OpenDotaMatch = {
 	matchId: 9001,
@@ -171,4 +174,41 @@ describe('DefaultOpenDotaProvider', () => {
 		expect(constants.fetchedAt).toBe(T0.toISOString());
 		expect(constants.stale).toBe(false);
 	});
+
+	it.each(['{}', '[]'])(
+		'does not replace an expired hero-constants cache with an empty %s payload',
+		async (body) => {
+			const cachedHero = {
+				id: 10,
+				internalName: 'npc_dota_hero_morphling',
+				name: 'Morphling',
+				primaryAttribute: 'agi',
+				roles: ['Carry', 'Escape']
+			};
+			const cache = createMemoryCacheStore([
+				{
+					key: 'opendota:hero-constants:v1',
+					provider: 'opendota',
+					resource: 'hero-constants',
+					schemaVersion: PROVIDER_CACHE_SCHEMA_VERSION,
+					payload: { heroes: [cachedHero], skipped: 0 },
+					fetchedAt: T0,
+					expiresAt: T1
+				}
+			]);
+			const fetchMock = vi.fn(() => Promise.resolve(new Response(body, { status: 200 })));
+			const provider = new DefaultOpenDotaProvider({
+				client: new OpenDotaClient({ fetch: fetchMock }),
+				cache,
+				now: () => LATER
+			});
+
+			const constants = await provider.getHeroConstants();
+
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+			expect(constants.stale).toBe(true);
+			expect(constants.fetchedAt).toBe(T0.toISOString());
+			expect(constants.heroes).toEqual([cachedHero]);
+		}
+	);
 });

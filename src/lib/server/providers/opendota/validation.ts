@@ -51,14 +51,18 @@ function parseMatch(value: unknown): OpenDotaMatch | null {
 	const startTime = positiveInteger(value.start_time);
 	if (startTime !== undefined) match.startTime = startTime;
 
-	const lobbyType = integerAtLeast(value.lobby_type, -1);
-	if (lobbyType !== undefined) match.lobbyType = lobbyType;
+	// Optional classification fields may be omitted by OpenDota, but a field
+	// that is present with the wrong type must reject the row. Silently treating
+	// a malformed league/custom marker as missing could move that game into pub
+	// aggregates and poison the cached history.
+	const lobbyType = optionalInteger(value, 'lobby_type', -1);
+	const gameMode = optionalInteger(value, 'game_mode', 0);
+	const leagueId = optionalInteger(value, 'leagueid', 0);
+	if (!lobbyType.valid || !gameMode.valid || !leagueId.valid) return null;
 
-	const gameMode = integerAtLeast(value.game_mode, 0);
-	if (gameMode !== undefined) match.gameMode = gameMode;
-
-	const leagueId = integerAtLeast(value.leagueid, 0);
-	if (leagueId !== undefined) match.leagueId = leagueId;
+	if (lobbyType.value !== undefined) match.lobbyType = lobbyType.value;
+	if (gameMode.value !== undefined) match.gameMode = gameMode.value;
+	if (leagueId.value !== undefined) match.leagueId = leagueId.value;
 
 	return match;
 }
@@ -74,20 +78,21 @@ export function parseHeroConstants(value: unknown): ParsedHeroConstants {
 
 	const byId = new Map<number, OpenDotaHeroConstant>();
 	let skipped = 0;
-	let malformed = 0;
 
 	for (const row of rows) {
 		const hero = parseHeroConstant(row);
 		if (!hero) {
 			skipped += 1;
-			malformed += 1;
 			continue;
 		}
 
 		byId.set(hero.id, hero);
 	}
 
-	if (byId.size === 0 && malformed > 0) {
+	// Hero constants are required runtime data. An empty payload is not a valid
+	// "no heroes" state: caching it as fresh would blank every editor for a week
+	// and could overwrite a good expired row instead of falling back to it.
+	if (byId.size === 0) {
 		throw new OpenDotaError(
 			'invalid-response',
 			'OpenDota hero constants response contained no valid heroes.'
@@ -126,8 +131,25 @@ function integerInRange(value: unknown, min: number, max: number): number | unde
 		: undefined;
 }
 
-function integerAtLeast(value: unknown, min: number): number | undefined {
-	return typeof value === 'number' && Number.isInteger(value) && value >= min ? value : undefined;
+interface OptionalInteger {
+	valid: boolean;
+	value?: number;
+}
+
+/** Omitted means absent or `undefined`; null and wrong types are malformed. */
+function optionalInteger(
+	record: Record<string, unknown>,
+	key: string,
+	min: number
+): OptionalInteger {
+	const value = record[key];
+	if (value === undefined) return { valid: true };
+
+	if (typeof value !== 'number' || !Number.isInteger(value) || value < min) {
+		return { valid: false };
+	}
+
+	return { valid: true, value };
 }
 
 function positiveInteger(value: unknown): number | undefined {
