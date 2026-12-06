@@ -34,6 +34,9 @@ The site works without login. Anonymous workspaces and manual rules live in the 
 - Support an isolated GGD2L adapter backed initially by public pages, with manual entry always available.
 - Use matchups plus opponent pick likelihood for data-derived protect bans.
 - Maintain manual pick preferences and manual counter lists from the first version.
+- Model players globally across multiple leagues/seasons. Positions belong to team memberships; manual hero pools are per player+position and follow players across teams.
+- Weight current-team league behavior above older cross-team and pub history when predicting picks/bans.
+- Store full league matches, participating players, picks/bans, and results durably in PGlite/Neon; keep pub history refetchable/cached.
 - Use free-tier hosting and no custom domain initially: Vercel + the generated `vercel.app` URL.
 - Keep the visual style inspired by GGD2L: dark navy surfaces, compact cards, gold accent, red danger indicators, blue informational links, and Oswald-style display headings.
 - Keep live/practice drafting out of the first milestone, but document it as a future phase.
@@ -163,29 +166,30 @@ Keep this as a pure, tested TypeScript module with no UI or network calls. Exact
 
 ### 7.1 Preference resolution
 
-For each teammate and position:
+For each global player and position:
 
-1. Start with manually ordered preferences and manual exclusions.
-2. Infer additional candidates from league and pub history.
+1. Start with the player's manually ordered preferences and manual exclusions; this per-position pool follows the player across teams.
+2. Infer additional candidates from league and pub history without duplicating the pool across team memberships.
 3. Fill only uncurated slots or show data candidates below the manual list.
 4. Never auto-promote a history-derived hero above a manual preference.
 5. Preserve the source on every entry.
 
 Initial history scope:
 
-- import all available GGD2L league history;
-- prioritize the current league season, with older seasons less influential;
-- use the latest approximately 100 visible OpenDota matches as the pub window;
+- import all available GGD2L league history into durable normalized match/draft/result records;
+- prioritize the current team in the current competition, then recent same-team history, the player's earlier league teams, and finally pubs;
+- use the latest approximately 100 visible OpenDota matches as the refetchable pub window;
 - de-duplicate league matches from pub aggregates.
 
 ### 7.2 Danger bans
 
 For each opponent/hero pair, combine:
 
-- **Pick likelihood:** frequency within that player's considered history, with recency and league evidence weighted above pubs.
-- **Player-specific performance:** wins on that hero, shrunk toward 50% so a 1/1 game does not look stronger than a proven hero pool.
-- **Team coverage:** aggregate evidence across all five opponents while retaining which player supplies it.
-- **Role plausibility:** use GGD2L position information and available lane/role data as supporting evidence, not as an inflexible hero-role blacklist.
+- **Current-team pick/ban likelihood:** actions by the current team in the current competition, especially previous head-to-heads, carry the greatest data weight.
+- **Recency and team continuity:** recent same-team behavior outweighs the player's earlier teams; pub history fills gaps rather than leading the ranking.
+- **Player-specific performance:** wins on that hero, shrunk toward 50% so a 1/1 game does not look stronger than a proven hero pool. Win/loss evidence supports the ranking without claiming the draft caused the result.
+- **Team coverage:** aggregate evidence across all five opponents while retaining which player and team supplied it.
+- **Role plausibility:** use the player's position in each team membership and available lane/role data as supporting evidence, not as an inflexible hero-role blacklist.
 
 Use a Bayesian-style win-rate shrinkage such as `(wins + k * 0.5) / (games + k)` and expose the underlying games/wins. The danger score is a ranking heuristic, **not a predicted win probability**.
 
@@ -224,6 +228,8 @@ A protect-ban explanation should read approximately:
 - A manual counter override can suppress a data-derived counter.
 - Zero-game and tiny-sample inputs cannot produce extreme confidence.
 - Known league matches are not counted again as pub games.
+- Current-team evidence outranks older cross-team and pub evidence in equivalent deterministic fixtures.
+- Importing one competition cannot overwrite another or duplicate global players.
 - Missing data never crashes or blocks the manual report.
 - Identical normalized inputs produce identical recommendations.
 
@@ -254,13 +260,17 @@ External-service setup and backend selection are documented in `README.md`.
 
 ### Initial data records
 
-- **Workspace:** local/account owner later, our team, opponent team, next-series metadata, active preferences.
-- **Player:** display name, optional GGD2L ID, optional OpenDota account ID, likely positions, source links.
-- **PickPreference:** player, position, hero, order, source, enabled/excluded state, note.
+- **Workspace:** local/account owner later, selected competition/team/series references, import status, and manual rules; no duplicated public-history blob.
+- **Player:** one global identity with display name, notes, GGD2L/OpenDota identities, and source links; no permanent team or `us`/`opponent` side.
+- **CompetitionContext:** league/source and season where applicable, allowing multiple contexts without overwrites.
+- **TeamMembership:** global player + team + competition context, with the position/role played for that team.
+- **PickPreference:** global player, position, hero, order, source, enabled/excluded state, note; follows the player across teams.
 - **CounterRule:** planned hero, enemy hero, order, override type, note; workspace-owned and manual.
-- **PlayerHeroStat:** player, hero, league/pub scope, games, wins, last played, window, fetched-at.
+- **LeagueMatch:** durable competition/season, teams, players, source match IDs/URLs, start time, result, and import warnings.
+- **LeagueDraftAction:** durable match, hero, team, pick/ban type, order, and participating player/position where available.
+- **PlayerHeroStat:** player, hero, league/pub scope, games, wins, last played, window, fetched-at, derived from durable league records or refetchable pub data.
 - **MatchupStat:** planned hero, enemy hero, games, wins, baseline snapshot, fetched-at.
-- **ProviderCache:** normalized payload or cache metadata, source key, fetched-at, expiry, and schema version.
+- **ProviderCache:** refetchable normalized payload or cache metadata, source key, fetched-at, expiry, and schema version; not the sole store for league history.
 
 Do not store raw passwords or Steam credentials. Better Auth owns credential hashing and sessions in the account phase.
 
@@ -269,7 +279,7 @@ Do not store raw passwords or Steam credentials. Better Auth owns credential has
 Suggested starting lifetimes, adjustable after real usage:
 
 - next series/roster discovery: about 15 minutes;
-- league/OpenDota player history: about 6 hours;
+- pub player history and league-history discovery/refresh: about 6 hours, while imported league match/draft/result records remain durable;
 - matchup/baseline data: about 24 hours or until the data patch changes;
 - hero constants: about 7 days.
 
@@ -318,13 +328,19 @@ Use compact cards, clear tabular numbers, hero portraits, subtle borders, and mi
 - Render the report from manual data with source labels.
 - **Exit condition:** a no-login user can prepare a useful manual report and retain it after reload without any external provider.
 
-### Session 3 — provider imports and shared cache
+### Session 3A — corrected identities and roster import
 
-- Add shared Neon/Drizzle production caching and a persistent PGlite local backend using the same schema and migrations.
-- Implement GGD2L and OpenDota server clients with timeouts, validation, caching, and partial errors.
-- Connect the one-ID GGD2L setup flow.
-- Aggregate/de-duplicate league and pub hero history.
-- **Exit condition:** a GGD2L profile import fills both teams and their available histories without exceeding the planned request budget.
+- Migrate workspaces to global players, competition contexts, and team-specific positions while retaining per-position global hero pools.
+- Connect the one-ID GGD2L roster setup flow using non-destructive imports and the shared PGlite/Neon backends.
+- Preserve multiple leagues/seasons and all manual work during refreshes.
+- **Exit condition:** a GGD2L profile imports both current rosters without duplicating players or overwriting another context.
+
+### Session 3B — durable league history
+
+- Add normalized durable league match/player/result/pick/ban records and idempotent imports through linked OpenDota matches.
+- Provide current-team, cross-team player, and head-to-head query APIs with recency/sample metadata.
+- De-duplicate league games from refetchable pub history.
+- **Exit condition:** an example league match stores its complete ordered draft and result without duplication, ready for current-team-weighted recommendations.
 
 ### Session 4 — data-assisted recommendations
 
