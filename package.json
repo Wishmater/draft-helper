@@ -17,7 +17,9 @@
 		"lint": "prettier --check . && eslint .",
 		"format": "prettier --write .",
 		"test:unit": "vitest",
-		"test": "npm run test:unit -- --run"
+		"test": "npm run test:unit -- --run",
+		"db:generate": "drizzle-kit generate",
+		"db:migrate": "drizzle-kit migrate"
 	},
 	"devDependencies": {
 		"@eslint/js": "^10.0.1",
@@ -27,6 +29,7 @@
 		"@sveltejs/vite-plugin-svelte": "^7.3.1",
 		"@tailwindcss/vite": "^4.3.5",
 		"@types/node": "^24",
+		"drizzle-kit": "^0.31.11",
 		"eslint": "^10.15.0",
 		"eslint-config-prettier": "^10.1.8",
 		"eslint-plugin-svelte": "^3.24.1",
@@ -43,6 +46,8 @@
 		"vitest": "^5.1.0"
 	},
 	"dependencies": {
-		"cheerio": "^1.2.0"
+		"@neondatabase/serverless": "^1.2.2",
+		"cheerio": "^1.2.0",
+		"drizzle-orm": "^0.45.4"
 	}
 }

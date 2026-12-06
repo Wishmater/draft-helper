@@ -8,3 +8,6 @@ bun.lockb
 # Miscellaneous
 /static/
 /plan.md
+
+# Generated Drizzle migrations and metadata
+/drizzle/

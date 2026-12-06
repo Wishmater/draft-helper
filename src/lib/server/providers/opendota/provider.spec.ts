@@ -1,0 +1,174 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createMemoryCacheStore } from '../../storage/db/cache-store';
+import { DefaultOpenDotaProvider, type OpenDotaClientLike } from './provider';
+import type { OpenDotaMatch } from './types';
+
+const ACCOUNT_ID = 70388657;
+const T0 = new Date('2026-12-06T12:00:00.000Z');
+const T1 = new Date('2026-12-06T20:00:00.000Z');
+
+const MATCH: OpenDotaMatch = {
+	matchId: 9001,
+	heroId: 10,
+	playerSlot: 0,
+	radiantWin: true,
+	startTime: 1765000000,
+	lobbyType: 7,
+	gameMode: 1,
+	leagueId: 0
+};
+
+function createClient(overrides: Partial<OpenDotaClientLike> = {}) {
+	const getPlayerMatches = vi.fn(() => Promise.resolve({ matches: [MATCH], skipped: 0 }));
+	const getHeroConstants = vi.fn(() =>
+		Promise.resolve({
+			heroes: [
+				{
+					id: 10,
+					internalName: 'npc_dota_hero_morphling',
+					name: 'Morphling',
+					primaryAttribute: 'agi',
+					roles: ['Carry', 'Escape']
+				}
+			],
+			skipped: 0
+		})
+	);
+	const client: OpenDotaClientLike = {
+		getPlayerMatches,
+		getHeroConstants,
+		...overrides
+	};
+
+	return { client, getPlayerMatches, getHeroConstants };
+}
+
+describe('DefaultOpenDotaProvider', () => {
+	it('turns one account id into normalized hero history', async () => {
+		const { client } = createClient();
+		const provider = new DefaultOpenDotaProvider({
+			client,
+			cache: createMemoryCacheStore(),
+			now: () => T0
+		});
+
+		const history = await provider.getPlayerHeroHistory(ACCOUNT_ID);
+
+		expect(history.accountId).toBe(ACCOUNT_ID);
+		expect(history.pub[0]).toMatchObject({
+			playerId: String(ACCOUNT_ID),
+			heroId: 10,
+			heroName: 'Morphling',
+			scope: 'pub',
+			games: 1,
+			wins: 1
+		});
+		expect(history.fetchedAt).toBe(T0.toISOString());
+		expect(history.stale).toBe(false);
+	});
+
+	it('uses the fresh cache instead of calling the client again', async () => {
+		const { client, getPlayerMatches, getHeroConstants } = createClient();
+		const provider = new DefaultOpenDotaProvider({
+			client,
+			cache: createMemoryCacheStore(),
+			now: () => T0
+		});
+
+		await provider.getPlayerHeroHistory(ACCOUNT_ID);
+		const second = await provider.getPlayerHeroHistory(ACCOUNT_ID);
+		await provider.getHeroConstants();
+		await provider.getHeroConstants();
+
+		expect(getPlayerMatches).toHaveBeenCalledTimes(1);
+		expect(getHeroConstants).toHaveBeenCalledTimes(1);
+		expect(second.stale).toBe(false);
+	});
+
+	it('serves stale history with the old timestamp when upstream fails', async () => {
+		let now = T0;
+		const getPlayerMatches = vi
+			.fn<OpenDotaClientLike['getPlayerMatches']>()
+			.mockResolvedValueOnce({ matches: [MATCH], skipped: 0 })
+			.mockRejectedValueOnce(new Error('rate limited'));
+		const { client } = createClient({ getPlayerMatches });
+		const provider = new DefaultOpenDotaProvider({
+			client,
+			cache: createMemoryCacheStore(),
+			now: () => now
+		});
+
+		await provider.getPlayerHeroHistory(ACCOUNT_ID);
+		now = T1;
+		const stale = await provider.getPlayerHeroHistory(ACCOUNT_ID);
+
+		expect(stale.stale).toBe(true);
+		expect(stale.fetchedAt).toBe(T0.toISOString());
+		expect(stale.pub[0]?.games).toBe(1);
+	});
+
+	it('throws when upstream fails and the cache is empty', async () => {
+		const { client } = createClient({
+			getPlayerMatches: vi.fn(() => Promise.reject(new Error('offline')))
+		});
+		const provider = new DefaultOpenDotaProvider({
+			client,
+			cache: createMemoryCacheStore(),
+			now: () => T0
+		});
+
+		await expect(provider.getPlayerHeroHistory(ACCOUNT_ID)).rejects.toThrow('offline');
+	});
+
+	it('rejects invalid account ids and limits before touching the provider', async () => {
+		const { client, getPlayerMatches } = createClient();
+		const provider = new DefaultOpenDotaProvider({ client, cache: createMemoryCacheStore() });
+
+		await expect(provider.getPlayerHeroHistory(0)).rejects.toMatchObject({
+			code: 'invalid-input'
+		});
+		await expect(provider.getPlayerHeroHistory(1, { limit: 101 })).rejects.toMatchObject({
+			code: 'invalid-input'
+		});
+		expect(getPlayerMatches).not.toHaveBeenCalled();
+	});
+
+	it('passes known league ids through to the normalizer', async () => {
+		const { client } = createClient();
+		const provider = new DefaultOpenDotaProvider({
+			client,
+			cache: createMemoryCacheStore(),
+			now: () => T0
+		});
+
+		const history = await provider.getPlayerHeroHistory(ACCOUNT_ID, {
+			knownLeagueMatchIds: [MATCH.matchId]
+		});
+
+		expect(history.pub).toEqual([]);
+		expect(history.league[0]?.games).toBe(1);
+	});
+
+	it('returns normalized and cached hero constants', async () => {
+		const { client } = createClient();
+		const provider = new DefaultOpenDotaProvider({
+			client,
+			cache: createMemoryCacheStore(),
+			now: () => T0
+		});
+
+		const constants = await provider.getHeroConstants();
+
+		expect(constants.heroes).toEqual([
+			{
+				id: 10,
+				internalName: 'npc_dota_hero_morphling',
+				name: 'Morphling',
+				primaryAttribute: 'agi',
+				roles: ['Carry', 'Escape']
+			}
+		]);
+		expect(constants.fetchedAt).toBe(T0.toISOString());
+		expect(constants.stale).toBe(false);
+	});
+});
