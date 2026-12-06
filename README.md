@@ -83,6 +83,41 @@ npm run db:generate
 Migrations live in `drizzle/`, configuration lives in `drizzle.config.ts`, and the
 shared cache table is `provider_cache`. The memory backend has no migrations.
 
+## External services guide
+
+### Neon (online provider cache)
+
+- **Used for:** the shared PostgreSQL cache for OpenDota history and hero constants in deployed environments.
+- **Needs:** a free Neon account and project. Copy the **pooled** connection string from the project dashboard.
+- **Configuration:** set `PROVIDER_CACHE_BACKEND=neon` and `DATABASE_URL` to that pooled string (`sslmode=require`). Keep both server-only.
+- **Apply migrations:** `PROVIDER_CACHE_BACKEND=neon DATABASE_URL=postgresql://... npm run db:migrate`.
+- **Secrets:** `.env` is gitignored. Never commit credentials, paste them into GitHub issues, or print them in logs.
+- **Verify:** repeat a provider request and confirm the second one is a cache hit; the `provider_cache` table should have a row.
+
+### PGlite (local provider cache)
+
+- **Used for:** the same PostgreSQL cache during local development.
+- **Needs:** no account, server, or Docker. Data is stored at `.cache/draft-helper/pglite` by default; override with `PGLITE_DATA_DIR`.
+- **Apply migrations:** `npm run db:migrate`.
+- **Reset:** deleting that local data directory resets only the disposable provider cache. It does not touch browser-local manual workspaces.
+
+### OpenDota (public match data)
+
+- **Used for:** recent public match history and hero constants through public endpoints. The current client uses no API key or account.
+- **Limits:** unauthenticated usage is about 60 requests/minute and 3,000 requests/day. Provider caching and stale fallback exist to stay within that budget.
+- **Limitations:** private or sparse profiles may return little or no match history, which can limit scouting but never blocks manual workspaces.
+
+### GGD2L (public league pages)
+
+- **Used for:** optional league/team/player discovery through public HTML pages. No login is required for the parser.
+- **Rules:** `robots.txt` disallows `/api`, so the adapter must not use private/disallowed endpoints. Do not bulk-crawl; use targeted, cached reads.
+
+### Vercel (deployment)
+
+- **Status:** deployment is Task 09, not part of the current local PGlite setup.
+- **Required environment:** set `PROVIDER_CACHE_BACKEND=neon` and `DATABASE_URL` for the deployed app.
+- **Why not PGlite:** Vercel's filesystem is not a durable database location. PGlite is rejected on Vercel; use Neon there.
+
 ## Provider cache and OpenDota
 
 - Player match windows are fresh for 6 hours; hero constants are fresh for 7 days.
