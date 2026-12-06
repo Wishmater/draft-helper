@@ -5,12 +5,14 @@ architecture plan lives in [plan.md](https://github.com/Wishmater/draft-helper/b
 
 ## Status
 
-Foundation, GGD2L parser spike, and manual workspace persistence. This build
-contains the SvelteKit application shell, the Tailwind design tokens, a responsive
-placeholder page, the normalized domain types, a tested HTML parser for public GGD2L
-player, team, and match pages, and a versioned local workspace schema with pure
-manual preference and counter resolution. Live provider clients, the report UI, and
-data-assisted recommendations are intentionally not included yet.
+Foundation, GGD2L parser spike, and the complete manual report workflow. This
+build contains the SvelteKit application shell, the Tailwind design tokens, the
+normalized domain types, a tested HTML parser for public GGD2L player, team, and
+match pages, and a versioned local workspace schema. The home page is now a
+no-login manual workspace: rosters and positions, ordered pick pools, exclusions,
+opponent scouting, danger bans, manual protect bans, overrides, notes, and
+browser-local persistence. Live provider clients, GGD2L auto-import, inferred
+scoring, accounts, and live drafting are intentionally not included yet.
 
 ## Development
 
@@ -44,9 +46,12 @@ npm run build    # production build with the Vercel adapter
 
 ## Layout
 
-- `src/routes/` — layout, global tokens, and the placeholder home page
-- `src/lib/domain/` — normalized provider types and the persisted workspace schema
-- `src/lib/recommendations/` — pure manual preference and counter resolution
+- `src/routes/` — layout, global tokens, and the manual workspace/report page
+- `src/lib/components/` — roster, hero-pool, and counter editors plus shared styles
+- `src/lib/domain/` — normalized provider types, manual workspace schema, local hero catalogue
+- `src/lib/recommendations/` — pure manual resolution and the manual report view model
+- `src/lib/workspace/` — pure manual workspace edits (order, exclusions, counters)
+- `src/lib/state/` — the reactive browser workspace store
 - `src/lib/storage/local/` — versioned anonymous workspace serialization and `localStorage`
 - `src/lib/server/providers/ggd2l/` — provider interface, public-page parsers, and fixtures
 - `src/lib/` — app metadata

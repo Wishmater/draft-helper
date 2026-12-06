@@ -1,264 +1,465 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
+	import { onMount } from 'svelte';
 	import { appDescription, appName, planUrl } from '#lib';
+	import { positionLabel } from '../lib/domain/positions';
+	import { buildManualReport } from '../lib/recommendations/report';
+	import { WorkspaceStore } from '../lib/state/workspace.svelte';
+	import CounterEditor from '../lib/components/CounterEditor.svelte';
+	import PlayerPoolEditor from '../lib/components/PlayerPoolEditor.svelte';
+	import RosterEditor from '../lib/components/RosterEditor.svelte';
+	import {
+		badgeDangerClass,
+		badgeGoldClass,
+		badgeManualClass,
+		badgeSuccessClass,
+		buttonPrimaryClass,
+		buttonSecondaryClass,
+		cardClass,
+		headingInputClass,
+		inputClass,
+		labelClass,
+		sectionHeadingClass
+	} from '../lib/components/styles';
 
-	const positions = ['Carry', 'Mid', 'Offlane', 'Support', 'Hard support'];
+	const store = new WorkspaceStore();
+	onMount(() => store.initialize());
 
-	const features = [
-		{
-			title: 'Our planned picks',
-			body: 'Order every teammate’s hero pool by position. Manual order is authoritative; imported history only fills the gaps.',
-			tag: 'Manual first'
-		},
-		{
-			title: 'Danger bans',
-			body: 'Rank the heroes opponents actually win on, with league and pub samples kept separate and low samples labelled.',
-			tag: 'Player evidence'
-		},
-		{
-			title: 'Protect bans',
-			body: 'Find enemy counters to your planned picks, with your manual counter rules ahead of any matchup data.',
-			tag: 'Rules first'
+	const report = $derived(buildManualReport(store.workspace));
+	const plannedHeroCount = $derived(
+		report.plannedPicks.reduce((total, pool) => total + pool.heroes.length, 0)
+	);
+	const protectCount = $derived(
+		report.protectGroups.reduce((total, group) => total + group.counters.length, 0)
+	);
+	const protectEnemyIds = $derived(
+		report.protectGroups.flatMap((group) => group.counters.map((counter) => counter.enemyHeroId))
+	);
+	const ourTeamName = $derived(store.workspace.ourTeam?.name || 'Our team');
+	const opponentTeamName = $derived(store.workspace.opponentTeam?.name || 'Opponent');
+	const updatedLabel = $derived(formatTimestamp(store.workspace.updatedAt));
+
+	function formatTimestamp(value: string): string {
+		const date = new Date(value);
+		if (Number.isNaN(date.getTime())) return 'just now';
+		return new Intl.DateTimeFormat(undefined, {
+			dateStyle: 'medium',
+			timeStyle: 'short'
+		}).format(date);
+	}
+
+	function commitWorkspaceName(event: Event): void {
+		const input = event.currentTarget as HTMLInputElement;
+		const name = input.value.trim();
+		if (!name) {
+			input.value = store.workspace.name;
+			return;
 		}
-	];
+		store.setWorkspaceName(name);
+	}
 
-	const foundationChecks = [
-		'SvelteKit + TypeScript',
-		'Tailwind design tokens',
-		'Vitest unit tests',
-		'ESLint + Prettier checks'
-	];
+	function commitTeamName(side: 'us' | 'opponent', event: Event): void {
+		store.setTeamName(side, (event.currentTarget as HTMLInputElement).value);
+	}
+
+	function commitSeriesLabel(event: Event): void {
+		store.setSeriesLabel((event.currentTarget as HTMLInputElement).value);
+	}
 </script>
 
 <svelte:head>
-	<title>{appName} — Dota 2 draft preparation</title>
+	<title>{appName} — manual draft workspace</title>
 	<meta name="description" content={appDescription} />
 </svelte:head>
 
-<section class="mx-auto max-w-6xl px-4 pt-14 pb-16 sm:px-6 sm:pt-20 sm:pb-24">
-	<div class="grid items-center gap-12 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,0.8fr)] lg:gap-16">
-		<div>
-			<p class="flex items-center gap-2 font-display text-xs tracking-[0.22em] text-gold uppercase">
-				<span class="h-px w-6 bg-gold/70" aria-hidden="true"></span>
-				Dota 2 · pre-draft scouting
-			</p>
-
-			<h1
-				class="mt-4 font-display text-4xl leading-[1.05] font-semibold tracking-tight text-balance text-ink uppercase sm:text-5xl lg:text-6xl"
-			>
-				Know the draft <span class="text-gold">before</span> the first ban.
+{#if !store.ready}
+	<section
+		class="mx-auto max-w-6xl px-4 py-16 sm:px-6"
+		aria-busy="true"
+		aria-labelledby="loading-heading"
+	>
+		<div class="mx-auto max-w-xl rounded-2xl border border-line bg-surface/70 p-6">
+			<p class="font-display text-xs tracking-[0.22em] text-gold uppercase">Local workspace</p>
+			<h1 id="loading-heading" class="mt-2 font-display text-2xl tracking-wide text-ink uppercase">
+				Loading your plan
 			</h1>
-
-			<p class="mt-5 max-w-xl text-base leading-relaxed text-pretty text-muted sm:text-lg">
-				A free, mobile-friendly scouting report for five-player drafts: your ordered hero pools, the
-				opponents’ danger heroes, and the counters you need to protect against.
+			<p class="mt-2 text-sm text-muted" role="status">
+				Reading the workspace saved in this browser…
 			</p>
-
-			<div class="mt-8 flex flex-wrap items-center gap-3">
-				<a
-					href={planUrl}
-					class="inline-flex items-center gap-2 rounded-lg bg-gold px-4 py-2.5 font-display text-sm font-semibold tracking-wider text-page uppercase transition-colors hover:bg-gold/90"
-					rel="external noreferrer"
-					target="_blank"
+			<div class="mt-5 space-y-2" aria-hidden="true">
+				<div class="h-9 w-full animate-pulse rounded-md bg-surface-raised"></div>
+				<div class="h-9 w-4/5 animate-pulse rounded-md bg-surface-raised"></div>
+				<div class="h-9 w-3/5 animate-pulse rounded-md bg-surface-raised"></div>
+			</div>
+		</div>
+	</section>
+{:else}
+	<div class="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
+		<section
+			class="rounded-2xl border border-line bg-surface/70 p-4 shadow-xl shadow-black/20 sm:p-5"
+			aria-labelledby="workspace-heading"
+		>
+			<div class="flex flex-wrap items-center gap-2">
+				<span class={badgeGoldClass}>Manual mode</span>
+				<span
+					class={store.saveState === 'saved' ? badgeSuccessClass : badgeDangerClass}
+					role="status"
+					aria-live="polite"
 				>
-					Read the plan
-					<svg
-						viewBox="0 0 24 24"
-						fill="none"
-						stroke="currentColor"
-						stroke-width="2"
-						stroke-linecap="round"
-						stroke-linejoin="round"
-						class="size-4"
+					{store.saveState === 'saved'
+						? 'Saved locally'
+						: store.saveState === 'error'
+							? 'Could not save'
+							: 'Not saved'}
+				</span>
+				<span class={badgeManualClass}>No login</span>
+				<span class="ml-auto text-xs text-muted">Updated {updatedLabel}</span>
+			</div>
+
+			<div class="mt-3">
+				<label class="sr-only" for="workspace-name">Workspace name</label>
+				<input
+					id="workspace-name"
+					class={headingInputClass}
+					value={store.workspace.name}
+					autocomplete="off"
+					onchange={commitWorkspaceName}
+				/>
+				<p class="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
+					A no-login scouting report built entirely by hand. Everything is stored in this browser
+					and nothing is sent to a provider.
+				</p>
+			</div>
+
+			<div class="mt-4 border-t border-line-subtle pt-4">
+				<h2 class="sr-only" id="workspace-heading">Matchup header</h2>
+				<div class="flex flex-col gap-3 sm:flex-row sm:items-end">
+					<label class="block min-w-0 flex-1">
+						<span class={labelClass}>Our team</span>
+						<input
+							class={`${inputClass} mt-1 font-display tracking-wide uppercase`}
+							value={store.workspace.ourTeam?.name ?? ''}
+							placeholder="Our team name"
+							autocomplete="off"
+							onchange={(event) => commitTeamName('us', event)}
+						/>
+					</label>
+					<span
+						class="hidden pb-2 font-display text-xs tracking-[0.2em] text-muted uppercase sm:block"
 						aria-hidden="true"
 					>
-						<path d="M5 12h14" />
-						<path d="m13 6 6 6-6 6" />
-					</svg>
-				</a>
-				<a
-					href={resolve('/#report')}
-					class="inline-flex items-center gap-2 rounded-lg border border-line bg-surface/60 px-4 py-2.5 font-display text-sm tracking-wider text-ink uppercase transition-colors hover:border-muted/60 hover:bg-surface-raised"
-				>
-					Explore the report
-				</a>
-			</div>
-
-			<p class="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted">
-				<span class="inline-flex items-center gap-1.5">
-					<span class="size-1.5 rounded-full bg-success" aria-hidden="true"></span>
-					No login required
-				</span>
-				<span class="inline-flex items-center gap-1.5">
-					<span class="size-1.5 rounded-full bg-gold" aria-hidden="true"></span>
-					Manual rules always win
-				</span>
-			</p>
-		</div>
-
-		<div class="relative mx-auto w-full max-w-md" aria-hidden="true">
-			<div class="absolute -inset-6 rounded-[2rem] bg-gold/5 blur-2xl"></div>
-			<div
-				class="relative rounded-2xl border border-line bg-surface/95 p-4 shadow-2xl shadow-black/40 sm:p-5"
-			>
-				<div class="flex items-start justify-between gap-4 border-b border-line-subtle pb-3">
-					<div>
-						<p class="font-display text-[0.65rem] tracking-[0.2em] text-muted uppercase">
-							Matchup report
-						</p>
-						<p class="mt-0.5 font-display text-lg tracking-wide text-ink uppercase">
-							Our team <span class="text-muted">vs</span> Opponent
-						</p>
-					</div>
-					<span
-						class="rounded-full border border-gold/30 bg-gold/10 px-2 py-0.5 font-display text-[0.6rem] tracking-[0.18em] text-gold uppercase"
-					>
-						Preview
+						vs
 					</span>
+					<label class="block min-w-0 flex-1">
+						<span class={labelClass}>Opponent</span>
+						<input
+							class={`${inputClass} mt-1 font-display tracking-wide uppercase`}
+							value={store.workspace.opponentTeam?.name ?? ''}
+							placeholder="Opponent team name"
+							autocomplete="off"
+							onchange={(event) => commitTeamName('opponent', event)}
+						/>
+					</label>
 				</div>
 
-				<div class="mt-4 space-y-2.5">
-					{#each positions as position (position)}
-						<div class="flex items-center gap-3">
-							<span class="w-24 shrink-0 text-[0.68rem] tracking-wide text-muted uppercase">
-								{position}
-							</span>
-							<div class="grid flex-1 grid-cols-3 gap-1.5">
-								{#each [0, 1, 2] as slot (slot)}
-									<div
-										class="grid h-7 place-items-center rounded border border-dashed border-line bg-surface-raised text-[0.65rem] text-muted/70"
-									>
-										{slot + 1}
-									</div>
-								{/each}
-							</div>
+				<div class="mt-3 grid gap-3 sm:grid-cols-2">
+					<label class="block">
+						<span class={labelClass}>Series / week</span>
+						<input
+							class={`${inputClass} mt-1`}
+							value={store.workspace.nextSeries?.label ?? ''}
+							placeholder="e.g. Week 5, bo3"
+							autocomplete="off"
+							onchange={commitSeriesLabel}
+						/>
+					</label>
+					<div class="flex items-end">
+						<p class="text-xs leading-relaxed text-muted">
+							<span class="text-ink">Manual source.</span> Ordered picks keep their order and manual labels;
+							reloading this page restores the whole workspace.
+						</p>
+					</div>
+				</div>
+			</div>
+
+			<nav aria-label="Report sections" class="mt-4 flex flex-wrap gap-2">
+				<a class={buttonSecondaryClass} href="#setup">Roster setup</a>
+				<a class={buttonSecondaryClass} href="#planned-picks">Planned picks</a>
+				<a class={buttonSecondaryClass} href="#opponent-scout">Opponent scout</a>
+				<a class={buttonSecondaryClass} href="#danger-bans">Danger bans</a>
+				<a class={buttonSecondaryClass} href="#protect-bans">Protect bans</a>
+			</nav>
+		</section>
+
+		{#if store.warnings.length > 0}
+			<div class="mt-3 rounded-xl border border-gold/30 bg-gold/5 p-3" role="status">
+				<div class="flex flex-wrap items-start justify-between gap-2">
+					<p class="text-xs font-medium text-gold">Local storage note</p>
+					{#if !store.saveBlocked}
+						<button
+							type="button"
+							class="text-xs text-muted underline-offset-2 hover:text-ink hover:underline"
+							onclick={() => store.clearWarnings()}
+						>
+							Dismiss
+						</button>
+					{/if}
+				</div>
+				<ul class="mt-1 space-y-1 text-xs leading-relaxed text-muted">
+					{#each store.warnings as warning (warning)}
+						<li>{warning}</li>
+					{/each}
+				</ul>
+				{#if store.saveBlocked}
+					<button
+						type="button"
+						class={`${buttonPrimaryClass} mt-2`}
+						onclick={() => store.startFresh()}
+					>
+						Start a new workspace
+					</button>
+				{/if}
+			</div>
+		{/if}
+
+		{#if store.saveState === 'error'}
+			<p
+				class="mt-3 rounded-xl border border-danger/30 bg-danger/5 p-3 text-xs text-danger"
+				role="alert"
+			>
+				Changes could not be saved to this browser. Keep this tab open and copy anything you need
+				before leaving.
+			</p>
+		{/if}
+
+		<section id="setup" class="mt-8 scroll-mt-24" aria-labelledby="setup-heading">
+			<div class="flex flex-wrap items-end justify-between gap-3">
+				<div>
+					<p class="font-display text-[0.68rem] tracking-[0.22em] text-gold uppercase">1 · Setup</p>
+					<h2 id="setup-heading" class={`mt-1 ${sectionHeadingClass}`}>Roster and IDs</h2>
+					<p class="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
+						Add up to five players per side. Positions set each player’s hero pool; GGD2L and
+						OpenDota IDs are optional and only used for profile links today.
+					</p>
+				</div>
+				<span class={badgeManualClass}>Manual entry</span>
+			</div>
+
+			<div class="mt-3 grid gap-4 lg:grid-cols-2">
+				<RosterEditor
+					{store}
+					side="us"
+					title="Our team"
+					description="The five players and positions you are planning around."
+				/>
+				<RosterEditor
+					{store}
+					side="opponent"
+					title="Opponent"
+					description="The five opponents you expect to face, with their positions and comfort heroes."
+				/>
+			</div>
+		</section>
+
+		<section id="report" class="mt-8 scroll-mt-24" aria-labelledby="report-heading">
+			<div class={`${cardClass} p-4 sm:p-5`}>
+				<div class="flex flex-wrap items-end justify-between gap-4">
+					<div class="min-w-0">
+						<p class="font-display text-[0.68rem] tracking-[0.22em] text-gold uppercase">
+							2 · Matchup report
+						</p>
+						<h2 id="report-heading" class={`mt-1 ${sectionHeadingClass}`}>
+							{ourTeamName} <span class="text-muted">vs</span>
+							{opponentTeamName}
+						</h2>
+						<p class="mt-1 text-sm text-muted">
+							{store.workspace.nextSeries?.label || 'Next series'}
+							<span class="mx-1.5 text-line" aria-hidden="true">·</span>
+							All entries manual
+						</p>
+					</div>
+
+					<dl class="grid grid-cols-3 gap-2 text-center">
+						<div class="rounded-lg border border-line-subtle bg-surface-raised/50 px-3 py-1.5">
+							<dt class="font-display text-[0.6rem] tracking-wider text-muted uppercase">Picks</dt>
+							<dd class="font-display text-lg text-ink">{plannedHeroCount}</dd>
 						</div>
+						<div class="rounded-lg border border-danger/20 bg-danger/5 px-3 py-1.5">
+							<dt class="font-display text-[0.6rem] tracking-wider text-muted uppercase">Danger</dt>
+							<dd class="font-display text-lg text-danger">{report.dangerBans.length}</dd>
+						</div>
+						<div class="rounded-lg border border-info/20 bg-info/5 px-3 py-1.5">
+							<dt class="font-display text-[0.6rem] tracking-wider text-muted uppercase">
+								Protect
+							</dt>
+							<dd class="font-display text-lg text-info">{protectCount}</dd>
+						</div>
+					</dl>
+				</div>
+			</div>
+		</section>
+
+		<section id="planned-picks" class="mt-8 scroll-mt-24" aria-labelledby="planned-heading">
+			<div class="flex flex-wrap items-end justify-between gap-3">
+				<div>
+					<p class="font-display text-[0.68rem] tracking-[0.22em] text-gold uppercase">
+						3 · Planned picks
+					</p>
+					<h2 id="planned-heading" class={`mt-1 ${sectionHeadingClass}`}>Our hero pools</h2>
+					<p class="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
+						Order is authoritative. Use the arrows to reorder, the ⊘ button to exclude a hero, and
+						the note field for context. Source labels stay visible.
+					</p>
+				</div>
+				<span class={badgeManualClass}>Manual order wins</span>
+			</div>
+
+			{#if report.plannedPicks.length === 0}
+				<div class={`${cardClass} mt-3 border-dashed p-5 text-center`}>
+					<p class="text-sm text-muted">Add your teammates in setup to build their hero pools.</p>
+					<button
+						type="button"
+						class={`${buttonPrimaryClass} mt-3`}
+						onclick={() => store.addPlayer('us')}
+					>
+						+ Add first teammate
+					</button>
+				</div>
+			{:else}
+				<div class="mt-3 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+					{#each report.plannedPicks as pool (pool.player.id)}
+						<PlayerPoolEditor {store} {pool} mode="plan" />
 					{/each}
 				</div>
+			{/if}
+		</section>
 
-				<div class="mt-4 grid grid-cols-2 gap-3 border-t border-line-subtle pt-4">
-					<div>
-						<p class="flex items-center gap-1.5 text-[0.65rem] tracking-wide text-muted uppercase">
-							<span class="size-1.5 rounded-full bg-danger"></span>
-							Danger bans
-						</p>
-						<div class="mt-2 grid grid-cols-4 gap-1.5">
-							{#each [0, 1, 2, 3] as slot (slot)}
-								<div
-									class="grid aspect-square place-items-center rounded-full border border-danger/30 bg-danger/5 text-[0.6rem] text-danger/70"
-								>
-									?
-								</div>
-							{/each}
-						</div>
-					</div>
-					<div>
-						<p class="flex items-center gap-1.5 text-[0.65rem] tracking-wide text-muted uppercase">
-							<span class="size-1.5 rounded-full bg-info"></span>
-							Protect bans
-						</p>
-						<div class="mt-2 grid grid-cols-4 gap-1.5">
-							{#each [0, 1, 2, 3] as slot (slot)}
-								<div
-									class="grid aspect-square place-items-center rounded-full border border-info/30 bg-info/5 text-[0.6rem] text-info/70"
-								>
-									?
-								</div>
-							{/each}
-						</div>
-					</div>
+		<section id="opponent-scout" class="mt-8 scroll-mt-24" aria-labelledby="scout-heading">
+			<div class="flex flex-wrap items-end justify-between gap-3">
+				<div>
+					<p class="font-display text-[0.68rem] tracking-[0.22em] text-info uppercase">
+						4 · Opponent scout
+					</p>
+					<h2 id="scout-heading" class={`mt-1 ${sectionHeadingClass}`}>Their likely picks</h2>
+					<p class="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
+						These ordered lists feed the danger bans. No league or pub figures are shown because
+						manual mode does not import history.
+					</p>
 				</div>
-			</div>
-		</div>
-	</div>
-</section>
-
-<section
-	id="report"
-	aria-labelledby="report-heading"
-	class="border-t border-line-subtle bg-page/40"
->
-	<div class="mx-auto max-w-6xl px-4 py-14 sm:px-6 sm:py-18">
-		<div class="max-w-2xl">
-			<p class="font-display text-xs tracking-[0.22em] text-muted uppercase">The report</p>
-			<h2
-				id="report-heading"
-				class="mt-2 font-display text-2xl tracking-wide text-ink uppercase sm:text-3xl"
-			>
-				One plan, three decisions
-			</h2>
-			<p class="mt-3 text-muted">
-				Every recommendation keeps its source visible and leaves the final call with the team.
-			</p>
-		</div>
-
-		<div class="mt-8 grid gap-4 md:grid-cols-3">
-			{#each features as feature, index (feature.title)}
-				<article
-					class="relative overflow-hidden rounded-2xl border border-line-subtle bg-surface/70 p-5 transition-colors hover:border-line hover:bg-surface"
-				>
-					<div
-						class="absolute inset-x-0 top-0 h-px bg-linear-to-r from-transparent via-gold/60 to-transparent"
-					></div>
-					<div class="flex items-center justify-between gap-3">
-						<span class="font-display text-sm text-gold">0{index + 1}</span>
-						<span
-							class="rounded-full border border-line px-2 py-0.5 text-[0.6rem] tracking-wider text-muted uppercase"
-						>
-							{feature.tag}
-						</span>
-					</div>
-					<h3 class="mt-4 font-display text-lg tracking-wide text-ink uppercase">
-						{feature.title}
-					</h3>
-					<p class="mt-2 text-sm leading-relaxed text-muted">{feature.body}</p>
-				</article>
-			{/each}
-		</div>
-	</div>
-</section>
-
-<section aria-labelledby="foundation-heading" class="border-t border-line-subtle">
-	<div class="mx-auto max-w-6xl px-4 py-14 sm:px-6 sm:py-16">
-		<div
-			class="rounded-2xl border border-line bg-surface/60 p-6 sm:p-8 lg:flex lg:items-center lg:justify-between lg:gap-10"
-		>
-			<div class="max-w-2xl">
-				<p class="font-display text-xs tracking-[0.22em] text-success uppercase">
-					Foundation build
-				</p>
-				<h2
-					id="foundation-heading"
-					class="mt-2 font-display text-2xl tracking-wide text-ink uppercase"
-				>
-					The shell is ready
-				</h2>
-				<p class="mt-3 text-sm leading-relaxed text-muted">
-					This build covers the application foundation, design tokens, and project checks. Rosters,
-					hero pools, and ban rules arrive next; no provider integration or recommendation logic is
-					included yet.
-				</p>
+				<span class={badgeManualClass}>Manual scout only</span>
 			</div>
 
-			<ul class="mt-6 grid gap-2 sm:grid-cols-2 lg:mt-0 lg:shrink-0">
-				{#each foundationChecks as check (check)}
-					<li class="flex items-center gap-2 text-sm text-ink">
-						<svg
-							viewBox="0 0 24 24"
-							fill="none"
-							stroke="currentColor"
-							stroke-width="2.2"
-							stroke-linecap="round"
-							stroke-linejoin="round"
-							class="size-4 shrink-0 text-success"
-							aria-hidden="true"
-						>
-							<path d="m5 12 4.5 4.5L19 7" />
-						</svg>
-						{check}
-					</li>
-				{/each}
-			</ul>
-		</div>
+			{#if report.opponentScout.length === 0}
+				<div class={`${cardClass} mt-3 border-dashed p-5 text-center`}>
+					<p class="text-sm text-muted">Add the opposing players in setup to scout their pools.</p>
+					<button
+						type="button"
+						class={`${buttonPrimaryClass} mt-3`}
+						onclick={() => store.addPlayer('opponent')}
+					>
+						+ Add first opponent
+					</button>
+				</div>
+			{:else}
+				<div class="mt-3 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+					{#each report.opponentScout as pool (pool.player.id)}
+						<PlayerPoolEditor {store} {pool} mode="scout" />
+					{/each}
+				</div>
+			{/if}
+		</section>
+
+		<section id="danger-bans" class="mt-8 scroll-mt-24" aria-labelledby="danger-heading">
+			<div class="flex flex-wrap items-end justify-between gap-3">
+				<div>
+					<p class="font-display text-[0.68rem] tracking-[0.22em] text-danger uppercase">
+						5 · Danger bans
+					</p>
+					<h2 id="danger-heading" class={`mt-1 ${sectionHeadingClass}`}>Threats to ban first</h2>
+					<p class="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
+						Built from the opponent scout in player and pick order. Manual scouting is the only
+						evidence in this build, so nothing here is a predicted win rate.
+					</p>
+				</div>
+				<span class={badgeDangerClass}>{report.dangerBans.length} manual threats</span>
+			</div>
+
+			{#if report.dangerBans.length === 0}
+				<div class={`${cardClass} mt-3 border-dashed p-5 text-center`}>
+					<p class="text-sm text-muted">
+						Add opponent heroes in the scout above to build the danger-ban list.
+					</p>
+					<a class={`${buttonSecondaryClass} mt-3`} href="#opponent-scout">Go to opponent scout</a>
+				</div>
+			{:else}
+				<ol class={`${cardClass} mt-3 divide-y divide-line-subtle`}>
+					{#each report.dangerBans as ban, index (ban.playerId + '-' + ban.heroId)}
+						<li class="flex flex-wrap items-center gap-3 p-3">
+							<span
+								class="grid size-7 shrink-0 place-items-center rounded-full bg-danger/15 font-display text-xs text-danger"
+								aria-hidden="true"
+							>
+								{index + 1}
+							</span>
+							<div class="min-w-0 flex-1">
+								<p class="text-sm font-medium break-words text-ink">{ban.heroName}</p>
+								<p class="text-xs text-muted">
+									{ban.playerName} · {positionLabel(ban.position)}
+								</p>
+								{#if ban.note}
+									<p class="mt-0.5 text-xs text-muted">{ban.note}</p>
+								{/if}
+							</div>
+							<span class={badgeManualClass}>Manual scout</span>
+							{#if protectEnemyIds.includes(ban.heroId)}
+								<span class={badgeGoldClass}>Also protect ban</span>
+							{/if}
+						</li>
+					{/each}
+				</ol>
+			{/if}
+		</section>
+
+		<section id="protect-bans" class="mt-8 scroll-mt-24" aria-labelledby="protect-heading">
+			<div class="flex flex-wrap items-end justify-between gap-3">
+				<div>
+					<p class="font-display text-[0.68rem] tracking-[0.22em] text-info uppercase">
+						6 · Protect bans
+					</p>
+					<h2 id="protect-heading" class={`mt-1 ${sectionHeadingClass}`}>Counters to our plan</h2>
+					<p class="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
+						Manual counter rules are authoritative and keep their order. Overrides are stored so
+						they can hide false data counters when provider data arrives.
+					</p>
+				</div>
+				<span class={badgeManualClass}>Rules before data</span>
+			</div>
+
+			<div class="mt-3">
+				<CounterEditor {store} {report} />
+			</div>
+		</section>
+
+		<section class="mt-10 border-t border-line-subtle pt-5" aria-labelledby="about-heading">
+			<div class="flex flex-wrap items-start justify-between gap-4">
+				<div class="max-w-2xl">
+					<h2 id="about-heading" class="font-display text-sm tracking-wide text-ink uppercase">
+						About this build
+					</h2>
+					<p class="mt-1 text-xs leading-relaxed text-muted">
+						Task 04 covers the manual workflow: roster, ordered picks and exclusions, opponent
+						scouting, danger bans, manual protect bans, overrides, and notes. GGD2L and OpenDota
+						imports, inferred scoring, accounts, and live drafting are not part of this build.
+					</p>
+				</div>
+				<a
+					class="text-xs text-info hover:text-ink"
+					href={planUrl}
+					target="_blank"
+					rel="external noreferrer"
+				>
+					Read the implementation plan ↗
+				</a>
+			</div>
+		</section>
 	</div>
-</section>
+{/if}

@@ -53,7 +53,7 @@
 				<span
 					class="hidden rounded-full border border-line px-2 py-0.5 font-display text-[0.65rem] tracking-[0.2em] text-muted uppercase sm:inline-flex"
 				>
-					Foundation
+					Manual workspace
 				</span>
 			</div>
 
