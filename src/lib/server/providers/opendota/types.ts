@@ -36,6 +36,54 @@ export interface OpenDotaHeroConstant {
 	image?: string;
 }
 
+export interface OpenDotaMatchPlayer {
+	playerSlot: number;
+	/** Anonymous/private players may omit the account id. */
+	accountId?: number;
+	heroId: number;
+	isRadiant: boolean;
+	isWin: boolean;
+	laneRole?: number;
+	/** OpenDota's estimated position, only when it is a valid 1-5 value. */
+	position?: number;
+	name?: string;
+}
+
+export interface OpenDotaDraftAction {
+	order: number;
+	isPick: boolean;
+	heroId: number;
+	/** 0 = Radiant, 1 = Dire. */
+	team: 0 | 1;
+}
+
+export interface OpenDotaMatchDetails {
+	matchId: number;
+	startTime?: number;
+	durationSeconds?: number;
+	radiantWin: boolean;
+	leagueId?: number;
+	lobbyType?: number;
+	gameMode?: number;
+	seriesId?: number;
+	radiantTeamId?: number;
+	direTeamId?: number;
+	radiantName?: string;
+	direName?: string;
+	radiantScore?: number;
+	direScore?: number;
+	players: OpenDotaMatchPlayer[];
+	picksBans: OpenDotaDraftAction[];
+}
+
+export interface ParsedMatchDetails {
+	match: OpenDotaMatchDetails;
+	/** Rows present but rejected by validation. */
+	skippedPlayers: number;
+	skippedDraftActions: number;
+	warnings: string[];
+}
+
 export interface ParsedHeroConstants {
 	heroes: OpenDotaHeroConstant[];
 	skipped: number;

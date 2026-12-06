@@ -58,6 +58,24 @@ export interface Team extends TeamRef {
 	matchHistory: SeriesRef[];
 }
 
+/** One game inside a GGD2L series page, including its linked OpenDota match. */
+export interface MatchGame {
+	/** Provider-local game id when the page exposes one. */
+	id?: string;
+	label?: string;
+	status?: SeriesStatus;
+	radiantTeamId?: string;
+	radiantTeamName?: string;
+	direTeamId?: string;
+	direTeamName?: string;
+	winnerTeamId?: string;
+	durationSeconds?: number;
+	radiantKills?: number;
+	direKills?: number;
+	openDotaMatchId?: number;
+	openDotaUrl?: string;
+}
+
 export interface Match {
 	id: string;
 	url: string;
@@ -65,6 +83,8 @@ export interface Match {
 	scheduledAt?: string;
 	status?: SeriesStatus;
 	teams: TeamRef[];
+	season?: CompetitionRef;
+	games: MatchGame[];
 }
 
 export interface HeroStat {
@@ -89,6 +109,9 @@ export type ProviderWarningCode =
 	| 'missing-roster'
 	| 'unexpected-roster-size'
 	| 'missing-match-teams'
+	| 'missing-match-games'
+	| 'missing-open-dota-match'
+	| 'missing-game-teams'
 	| 'missing-season';
 
 export interface ProviderWarning {

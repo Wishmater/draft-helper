@@ -21,8 +21,30 @@ const MATCH: OpenDotaMatch = {
 	leagueId: 0
 };
 
+const MATCH_DETAILS = {
+	match: {
+		matchId: 9001,
+		startTime: 1765000000,
+		radiantWin: true,
+		players: [
+			{
+				playerSlot: 0,
+				accountId: 70388657,
+				heroId: 10,
+				isRadiant: true,
+				isWin: true
+			}
+		],
+		picksBans: [{ order: 0, isPick: false, heroId: 10, team: 0 as const }]
+	},
+	skippedPlayers: 0,
+	skippedDraftActions: 0,
+	warnings: []
+};
+
 function createClient(overrides: Partial<OpenDotaClientLike> = {}) {
 	const getPlayerMatches = vi.fn(() => Promise.resolve({ matches: [MATCH], skipped: 0 }));
+	const getMatchDetails = vi.fn(() => Promise.resolve(MATCH_DETAILS));
 	const getHeroConstants = vi.fn(() =>
 		Promise.resolve({
 			heroes: [
@@ -39,11 +61,12 @@ function createClient(overrides: Partial<OpenDotaClientLike> = {}) {
 	);
 	const client: OpenDotaClientLike = {
 		getPlayerMatches,
+		getMatchDetails,
 		getHeroConstants,
 		...overrides
 	};
 
-	return { client, getPlayerMatches, getHeroConstants };
+	return { client, getPlayerMatches, getMatchDetails, getHeroConstants };
 }
 
 describe('DefaultOpenDotaProvider', () => {
@@ -150,6 +173,32 @@ describe('DefaultOpenDotaProvider', () => {
 
 		expect(history.pub).toEqual([]);
 		expect(history.league[0]?.games).toBe(1);
+	});
+
+	it('caches validated match details and reports the cache source', async () => {
+		const { client, getMatchDetails } = createClient();
+		const provider = new DefaultOpenDotaProvider({
+			client,
+			cache: createMemoryCacheStore(),
+			now: () => T0
+		});
+
+		const first = await provider.getMatchDetails(9001);
+		const second = await provider.getMatchDetails(9001);
+
+		expect(first.source).toBe('upstream');
+		expect(second.source).toBe('cache');
+		expect(second.match.matchId).toBe(9001);
+		expect(second.match.picksBans).toHaveLength(1);
+		expect(getMatchDetails).toHaveBeenCalledTimes(1);
+	});
+
+	it('rejects invalid match ids before touching the client', async () => {
+		const { client, getMatchDetails } = createClient();
+		const provider = new DefaultOpenDotaProvider({ client, cache: createMemoryCacheStore() });
+
+		await expect(provider.getMatchDetails(0)).rejects.toMatchObject({ code: 'invalid-input' });
+		expect(getMatchDetails).not.toHaveBeenCalled();
 	});
 
 	it('returns normalized and cached hero constants', async () => {

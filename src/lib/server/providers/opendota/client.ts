@@ -8,8 +8,8 @@
  */
 
 import { OpenDotaError } from './errors';
-import type { ParsedHeroConstants, ParsedMatches } from './types';
-import { parseHeroConstants, parseMatches } from './validation';
+import type { ParsedHeroConstants, ParsedMatchDetails, ParsedMatches } from './types';
+import { parseHeroConstants, parseMatchDetails, parseMatches } from './validation';
 
 export const OPENDOTA_BASE_URL = 'https://api.opendota.com/api';
 export const DEFAULT_MATCH_LIMIT = 100;
@@ -52,6 +52,11 @@ export class OpenDotaClient {
 
 		const payload = await this.request(`/players/${accountId}/matches?limit=${limit}`);
 		return parseMatches(payload);
+	}
+
+	async getMatchDetails(matchId: number): Promise<ParsedMatchDetails> {
+		assertMatchId(matchId);
+		return parseMatchDetails(await this.request(`/matches/${matchId}`));
 	}
 
 	async getHeroConstants(): Promise<ParsedHeroConstants> {
@@ -164,6 +169,12 @@ function parseRetryAfter(value: string | null): number | undefined {
 function assertAccountId(accountId: number): void {
 	if (!Number.isSafeInteger(accountId) || accountId <= 0) {
 		throw new OpenDotaError('invalid-input', 'OpenDota account id must be a positive integer.');
+	}
+}
+
+function assertMatchId(matchId: number): void {
+	if (!Number.isSafeInteger(matchId) || matchId <= 0) {
+		throw new OpenDotaError('invalid-input', 'OpenDota match id must be a positive integer.');
 	}
 }
 

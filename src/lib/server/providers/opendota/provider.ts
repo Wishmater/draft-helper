@@ -7,7 +7,7 @@
  * failure can fall back to the last cached row with `stale: true`.
  */
 
-import { getOrFetch } from '../../storage/db/cache';
+import { getOrFetch, type CacheSource } from '../../storage/db/cache';
 import { createDatabaseCacheStore, createMemoryCacheStore } from '../../storage/db/cache-store';
 import type { ProviderCacheStore } from '../../storage/db/cache-store';
 import { resolveProviderCacheConfig } from '../../storage/db/backend';
@@ -16,12 +16,25 @@ import { closePgliteDatabaseForTests, getPgliteDatabase } from '../../storage/db
 import { DEFAULT_MATCH_LIMIT, MAX_MATCH_LIMIT, OpenDotaClient } from './client';
 import { OpenDotaError } from './errors';
 import { normalizePlayerHeroHistory, type PlayerHeroHistoryResult } from './history';
-import type { HeroConstantsResult, ParsedHeroConstants, ParsedMatches } from './types';
+import type {
+	HeroConstantsResult,
+	ParsedHeroConstants,
+	ParsedMatchDetails,
+	ParsedMatches
+} from './types';
 
 /** OpenDota history is a pub scouting window, not live data. */
 export const PLAYER_HISTORY_FRESH_MS = 6 * 60 * 60 * 1000;
+/** Match details are immutable once public, but still cached for retries. */
+export const MATCH_DETAILS_FRESH_MS = 6 * 60 * 60 * 1000;
 /** Hero ids and roles change only with a Dota patch. */
 export const HERO_CONSTANTS_FRESH_MS = 7 * 24 * 60 * 60 * 1000;
+
+export interface MatchDetailsResult extends ParsedMatchDetails {
+	fetchedAt: string;
+	stale: boolean;
+	source: CacheSource;
+}
 
 export interface PlayerHistoryOptions {
 	limit?: number;
@@ -33,11 +46,13 @@ export interface OpenDotaProvider {
 		accountId: number,
 		options?: PlayerHistoryOptions
 	): Promise<PlayerHeroHistoryResult>;
+	getMatchDetails(matchId: number): Promise<MatchDetailsResult>;
 	getHeroConstants(): Promise<HeroConstantsResult>;
 }
 
 export interface OpenDotaClientLike {
 	getPlayerMatches(accountId: number, limit?: number): Promise<ParsedMatches>;
+	getMatchDetails(matchId: number): Promise<ParsedMatchDetails>;
 	getHeroConstants(): Promise<ParsedHeroConstants>;
 }
 
@@ -46,6 +61,7 @@ export interface OpenDotaProviderOptions {
 	cache?: ProviderCacheStore;
 	now?: () => Date;
 	historyFreshMs?: number;
+	matchDetailsFreshMs?: number;
 	constantsFreshMs?: number;
 }
 
@@ -54,6 +70,7 @@ export class DefaultOpenDotaProvider implements OpenDotaProvider {
 	private readonly cache: ProviderCacheStore;
 	private readonly now: () => Date;
 	private readonly historyFreshMs: number;
+	private readonly matchDetailsFreshMs: number;
 	private readonly constantsFreshMs: number;
 
 	constructor(options: OpenDotaProviderOptions = {}) {
@@ -61,6 +78,7 @@ export class DefaultOpenDotaProvider implements OpenDotaProvider {
 		this.cache = options.cache ?? createMemoryCacheStore();
 		this.now = options.now ?? (() => new Date());
 		this.historyFreshMs = options.historyFreshMs ?? PLAYER_HISTORY_FRESH_MS;
+		this.matchDetailsFreshMs = options.matchDetailsFreshMs ?? MATCH_DETAILS_FRESH_MS;
 		this.constantsFreshMs = options.constantsFreshMs ?? HERO_CONSTANTS_FRESH_MS;
 	}
 
@@ -90,6 +108,26 @@ export class DefaultOpenDotaProvider implements OpenDotaProvider {
 			...history,
 			fetchedAt: cached.fetchedAt,
 			stale: cached.stale
+		};
+	}
+
+	async getMatchDetails(matchId: number): Promise<MatchDetailsResult> {
+		assertMatchId(matchId);
+
+		const cached = await getOrFetch(this.cache, {
+			key: `opendota:match-details:v1:${matchId}`,
+			provider: 'opendota',
+			resource: 'match-details',
+			freshForMs: this.matchDetailsFreshMs,
+			now: this.now,
+			fetch: () => this.client.getMatchDetails(matchId)
+		});
+
+		return {
+			...cached.value,
+			fetchedAt: cached.fetchedAt,
+			stale: cached.stale,
+			source: cached.source
 		};
 	}
 
@@ -162,5 +200,11 @@ function assertLimit(limit: number): void {
 			'invalid-input',
 			`OpenDota match limit must be an integer from 1 to ${MAX_MATCH_LIMIT}.`
 		);
+	}
+}
+
+function assertMatchId(matchId: number): void {
+	if (!Number.isSafeInteger(matchId) || matchId <= 0) {
+		throw new OpenDotaError('invalid-input', 'OpenDota match id must be a positive integer.');
 	}
 }

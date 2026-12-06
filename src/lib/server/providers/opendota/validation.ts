@@ -9,9 +9,13 @@
 
 import { OpenDotaError } from './errors';
 import type {
+	OpenDotaDraftAction,
 	OpenDotaHeroConstant,
 	OpenDotaMatch,
+	OpenDotaMatchDetails,
+	OpenDotaMatchPlayer,
 	ParsedHeroConstants,
+	ParsedMatchDetails,
 	ParsedMatches
 } from './types';
 
@@ -65,6 +69,158 @@ function parseMatch(value: unknown): OpenDotaMatch | null {
 	if (leagueId.value !== undefined) match.leagueId = leagueId.value;
 
 	return match;
+}
+
+/**
+ * Validates one public `/matches/{id}` payload.
+ *
+ * A private or unparsed match may omit players or picks_bans. Those omissions
+ * become explicit warnings on a partial record instead of fabricated data; only
+ * a missing match id or result makes the payload unusable.
+ */
+export function parseMatchDetails(value: unknown): ParsedMatchDetails {
+	if (!isRecord(value)) {
+		throw new OpenDotaError('invalid-response', 'OpenDota match response was not an object.');
+	}
+
+	const matchId = positiveInteger(value.match_id);
+	const radiantWin = value.radiant_win;
+	if (matchId === undefined || typeof radiantWin !== 'boolean') {
+		throw new OpenDotaError(
+			'invalid-response',
+			'OpenDota match response did not include a match id and result.'
+		);
+	}
+
+	const warnings: string[] = [];
+	const players: OpenDotaMatchPlayer[] = [];
+	let skippedPlayers = 0;
+
+	if (!Array.isArray(value.players)) {
+		warnings.push('OpenDota did not return a players array.');
+	} else {
+		for (const row of value.players) {
+			const player = parseMatchPlayer(row, radiantWin);
+			if (player) players.push(player);
+			else skippedPlayers += 1;
+		}
+	}
+
+	if (players.length === 0) warnings.push('OpenDota returned no valid participating players.');
+
+	const actions: OpenDotaDraftAction[] = [];
+	const seenOrders = new Set<number>();
+	let skippedDraftActions = 0;
+	if (!Array.isArray(value.picks_bans)) {
+		warnings.push('OpenDota did not return a picks_bans array.');
+	} else {
+		for (const row of value.picks_bans) {
+			const action = parseDraftAction(row);
+			if (!action || seenOrders.has(action.order)) {
+				skippedDraftActions += 1;
+				continue;
+			}
+
+			seenOrders.add(action.order);
+			actions.push(action);
+		}
+	}
+
+	if (actions.length === 0) warnings.push('OpenDota returned no valid pick/ban actions.');
+
+	const startTime = positiveInteger(value.start_time);
+	if (startTime === undefined) warnings.push('OpenDota did not return a match start time.');
+
+	const match: OpenDotaMatchDetails = {
+		matchId,
+		radiantWin,
+		players,
+		picksBans: actions
+	};
+
+	if (startTime !== undefined) match.startTime = startTime;
+
+	const duration = optionalInteger(value, 'duration', 0);
+	if (duration.valid && duration.value !== undefined) match.durationSeconds = duration.value;
+
+	const leagueId = optionalInteger(value, 'leagueid', 0);
+	if (leagueId.valid && leagueId.value !== undefined) match.leagueId = leagueId.value;
+
+	const lobbyType = optionalInteger(value, 'lobby_type', -1);
+	if (lobbyType.valid && lobbyType.value !== undefined) match.lobbyType = lobbyType.value;
+
+	const gameMode = optionalInteger(value, 'game_mode', 0);
+	if (gameMode.valid && gameMode.value !== undefined) match.gameMode = gameMode.value;
+
+	const seriesId = optionalInteger(value, 'series_id', 0);
+	if (seriesId.valid && seriesId.value !== undefined && seriesId.value > 0) {
+		match.seriesId = seriesId.value;
+	}
+
+	const radiantTeamId = positiveInteger(value.radiant_team_id);
+	if (radiantTeamId !== undefined) match.radiantTeamId = radiantTeamId;
+
+	const direTeamId = positiveInteger(value.dire_team_id);
+	if (direTeamId !== undefined) match.direTeamId = direTeamId;
+
+	const radiantName = nonEmptyString(value.radiant_name);
+	if (radiantName) match.radiantName = radiantName;
+
+	const direName = nonEmptyString(value.dire_name);
+	if (direName) match.direName = direName;
+
+	const radiantScore = optionalInteger(value, 'radiant_score', 0);
+	if (radiantScore.valid && radiantScore.value !== undefined)
+		match.radiantScore = radiantScore.value;
+
+	const direScore = optionalInteger(value, 'dire_score', 0);
+	if (direScore.valid && direScore.value !== undefined) match.direScore = direScore.value;
+
+	return { match, skippedPlayers, skippedDraftActions, warnings };
+}
+
+function parseMatchPlayer(value: unknown, radiantWin: boolean): OpenDotaMatchPlayer | null {
+	if (!isRecord(value)) return null;
+
+	const playerSlot = integerInRange(value.player_slot, 0, 255);
+	const heroId = positiveInteger(value.hero_id);
+	if (playerSlot === undefined || heroId === undefined) return null;
+
+	const isRadiant = playerSlot < 128;
+	const player: OpenDotaMatchPlayer = {
+		playerSlot,
+		heroId,
+		isRadiant,
+		isWin: isRadiant === radiantWin
+	};
+
+	const accountId = positiveInteger(value.account_id);
+	if (accountId !== undefined) player.accountId = accountId;
+
+	const laneRole = integerInRange(value.lane_role, 0, 5);
+	if (laneRole !== undefined) player.laneRole = laneRole;
+
+	const position = integerInRange(value.position_est ?? value.position, 1, 5);
+	if (position !== undefined) player.position = position;
+
+	const name = nonEmptyString(value.personaname) ?? nonEmptyString(value.name);
+	if (name) player.name = name;
+
+	return player;
+}
+
+function parseDraftAction(value: unknown): OpenDotaDraftAction | null {
+	if (!isRecord(value)) return null;
+
+	const order = integerInRange(value.order, 0, Number.MAX_SAFE_INTEGER);
+	const heroId = positiveInteger(value.hero_id);
+	const team = value.team;
+	const isPick = value.is_pick;
+	if (order === undefined || heroId === undefined) return null;
+	if (team !== 0 && team !== 1) return null;
+	if (typeof isPick !== 'boolean') return null;
+
+	return { order, isPick, heroId, team };
 }
 
 export function parseHeroConstants(value: unknown): ParsedHeroConstants {

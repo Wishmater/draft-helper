@@ -89,6 +89,142 @@ describe('OpenDotaClient.getPlayerMatches', () => {
 	});
 });
 
+describe('OpenDotaClient.getMatchDetails', () => {
+	const DETAILS = {
+		match_id: 8984811584,
+		start_time: 1788646048,
+		duration: 2629,
+		radiant_win: true,
+		leagueid: 20001,
+		lobby_type: 1,
+		game_mode: 2,
+		series_id: 1138515,
+		radiant_team_id: 6901646,
+		dire_team_id: 10230909,
+		radiant_name: 'Radiant Squad',
+		dire_name: 'Dire Squad',
+		radiant_score: 61,
+		dire_score: 31,
+		players: [
+			{
+				player_slot: 0,
+				account_id: 123,
+				hero_id: 55,
+				lane_role: 3,
+				position_est: 3,
+				personaname: 'Alpha'
+			},
+			{ player_slot: 128, account_id: null, hero_id: 25, lane_role: 1, personaname: 'Bravo' }
+		],
+		picks_bans: [
+			{ order: 1, is_pick: false, hero_id: 11, team: 0 },
+			{ order: 0, is_pick: true, hero_id: 55, team: 1 }
+		]
+	};
+
+	it('validates players, results, and ordered pick/ban actions', async () => {
+		const fetchMock = vi.fn(() => Promise.resolve(jsonResponse(DETAILS)));
+		const client = new OpenDotaClient({ fetch: fetchMock });
+
+		const result = await client.getMatchDetails(8984811584);
+
+		expect(result.warnings).toEqual([]);
+		expect(result.match).toMatchObject({
+			matchId: 8984811584,
+			startTime: 1788646048,
+			durationSeconds: 2629,
+			radiantWin: true,
+			leagueId: 20001,
+			seriesId: 1138515,
+			radiantTeamId: 6901646,
+			direTeamId: 10230909,
+			radiantName: 'Radiant Squad',
+			direName: 'Dire Squad',
+			radiantScore: 61,
+			direScore: 31
+		});
+		expect(result.match.players).toEqual([
+			{
+				playerSlot: 0,
+				accountId: 123,
+				heroId: 55,
+				isRadiant: true,
+				isWin: true,
+				laneRole: 3,
+				position: 3,
+				name: 'Alpha'
+			},
+			{
+				playerSlot: 128,
+				heroId: 25,
+				isRadiant: false,
+				isWin: false,
+				laneRole: 1,
+				name: 'Bravo'
+			}
+		]);
+		expect(result.match.picksBans).toEqual([
+			{ order: 1, isPick: false, heroId: 11, team: 0 },
+			{ order: 0, isPick: true, heroId: 55, team: 1 }
+		]);
+	});
+
+	it('keeps a partial match with explicit warnings instead of inventing data', async () => {
+		const fetchMock = vi.fn(() =>
+			Promise.resolve(jsonResponse({ match_id: 2, radiant_win: false }))
+		);
+		const client = new OpenDotaClient({ fetch: fetchMock });
+
+		const result = await client.getMatchDetails(2);
+
+		expect(result.match.players).toEqual([]);
+		expect(result.match.picksBans).toEqual([]);
+		expect(result.warnings).toEqual(
+			expect.arrayContaining([
+				'OpenDota did not return a players array.',
+				'OpenDota did not return a picks_bans array.',
+				'OpenDota did not return a match start time.'
+			])
+		);
+	});
+
+	it('skips malformed players/actions and duplicate action orders', async () => {
+		const fetchMock = vi.fn(() =>
+			Promise.resolve(
+				jsonResponse({
+					...DETAILS,
+					players: [...DETAILS.players, { player_slot: 'bad', hero_id: 1 }],
+					picks_bans: [
+						...DETAILS.picks_bans,
+						{ order: 0, is_pick: true, hero_id: 99, team: 0 },
+						{ order: 2, is_pick: true, hero_id: 99, team: 2 }
+					]
+				})
+			)
+		);
+		const client = new OpenDotaClient({ fetch: fetchMock });
+
+		const result = await client.getMatchDetails(8984811584);
+
+		expect(result.skippedPlayers).toBe(1);
+		expect(result.skippedDraftActions).toBe(2);
+		expect(result.match.picksBans).toHaveLength(2);
+	});
+
+	it('rejects an unusable payload and an invalid match id', async () => {
+		const bad = vi.fn(() => Promise.resolve(jsonResponse({ players: [] })));
+		const valid = vi.fn<FetchLike>(() => Promise.resolve(jsonResponse(DETAILS)));
+
+		await expect(new OpenDotaClient({ fetch: bad }).getMatchDetails(1)).rejects.toMatchObject({
+			code: 'invalid-response'
+		});
+		await expect(new OpenDotaClient({ fetch: valid }).getMatchDetails(0)).rejects.toMatchObject({
+			code: 'invalid-input'
+		});
+		expect(valid).not.toHaveBeenCalled();
+	});
+});
+
 describe('OpenDotaClient.getHeroConstants', () => {
 	it('normalizes and sorts hero constants while skipping broken rows', async () => {
 		const fetchMock = vi.fn(() =>

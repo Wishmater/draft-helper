@@ -138,6 +138,45 @@ describe('parseMatchPage', () => {
 		expect(result.data.label).toBe('Week 5');
 		expect(result.data.scheduledAt).toBe('2026-12-12T22:00:00.000Z');
 		expect(result.data.status).toBe('upcoming');
+		expect(result.data.games).toEqual([]);
+	});
+
+	it('extracts ordered game cards with OpenDota ids and Radiant/Dire sides', () => {
+		const result = parseMatchPage(fixture('match-page-completed.html'), 'series_done');
+
+		expect(result.warnings).toEqual([]);
+		expect(result.data.season).toMatchObject({ id: 'season_current', name: 'Season 2' });
+		expect(result.data.status).toBe('completed');
+		expect(result.data.games).toEqual([
+			{
+				label: 'Game 1',
+				status: 'completed',
+				radiantTeamId: 'team_current',
+				radiantTeamName: 'Team Current',
+				direTeamId: 'team_opponent',
+				direTeamName: 'Team Opponent',
+				winnerTeamId: 'team_current',
+				durationSeconds: 2629,
+				radiantKills: 61,
+				direKills: 31,
+				openDotaMatchId: 8984811584,
+				openDotaUrl: 'https://www.opendota.com/matches/8984811584'
+			},
+			{
+				label: 'Game 2',
+				status: 'completed',
+				radiantTeamId: 'team_current',
+				radiantTeamName: 'Team Current',
+				direTeamId: 'team_opponent',
+				direTeamName: 'Team Opponent',
+				winnerTeamId: 'team_opponent',
+				durationSeconds: 2292,
+				radiantKills: 24,
+				direKills: 37,
+				openDotaMatchId: 8984874588,
+				openDotaUrl: 'https://www.opendota.com/matches/8984874588'
+			}
+		]);
 	});
 
 	it('warns when the match teams cannot be found', () => {

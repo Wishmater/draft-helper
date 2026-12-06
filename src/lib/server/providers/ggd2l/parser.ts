@@ -4,6 +4,7 @@ import type {
 	CompetitionRef,
 	DraftPosition,
 	Match,
+	MatchGame,
 	Player,
 	ProviderResult,
 	ProviderWarning,
@@ -378,13 +379,211 @@ export function parseTeamPage(html: string, teamId: string): ProviderResult<Team
 	return { data, warnings, sourceUrl: data.url };
 }
 
+interface GameTeam {
+	id: string;
+	name?: string;
+}
+
+function collectGameTeams($: CheerioAPI, card: CheerioSelection): GameTeam[] {
+	const found = new Map<string, GameTeam>();
+
+	// Completed GGD2L game cards identify teams with data-team-hue; older or
+	// simpler markup sometimes also repeats /teams links. Both are source
+	// identity, while the team name comes from the card heading.
+	card.find('[data-team-hue]').each((_, element) => {
+		const id = $(element).attr('data-team-hue');
+		if (!id || found.has(id)) return;
+
+		// The first child combines the team name with a Win/Loss/Draw badge.
+		// Strip only that trailing badge so the stored team name is not
+		// concatenated with the result marker.
+		const heading = cleanText($(element).children().first().text());
+		const name = heading.replace(/\s*(?:win|loss|draw)\s*$/i, '').trim() || undefined;
+		found.set(id, { id, ...(name ? { name } : {}) });
+	});
+
+	card.find('a[href]').each((_, element) => {
+		const id = entityId($(element).attr('href'), 'teams');
+		if (!id || found.has(id)) return;
+
+		const name = readableText($, $(element)) || undefined;
+		found.set(id, { id, ...(name ? { name } : {}) });
+	});
+
+	return [...found.values()];
+}
+
+function gameTeamByName(
+	teams: readonly GameTeam[],
+	name: string | undefined
+): GameTeam | undefined {
+	if (!name) return undefined;
+	const normalized = normalizeTeamName(name);
+	return teams.find((team) => team.name && normalizeTeamName(team.name) === normalized);
+}
+
+function normalizeTeamName(value: string): string {
+	return value.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/** The net-worth bar names the Radiant team first and the Dire team second. */
+function netWorthTeamNames($: CheerioAPI, card: CheerioSelection): string[] {
+	const label = card.find('[role="img"][aria-label*="gold" i]').first().attr('aria-label');
+	if (!label) return [];
+
+	return [...label.matchAll(/(.+?):\s*[\d,.]+\s*gold/gi)]
+		.map((match) => cleanText(match[1] ?? ''))
+		.filter((name) => name !== '')
+		.slice(0, 2);
+}
+
+function openDotaMatchId(href: string | undefined): number | undefined {
+	if (!href) return undefined;
+
+	try {
+		const url = new URL(href);
+		if (!/(^|\.)opendota\.com$/i.test(url.hostname)) return undefined;
+		const id = /^\/matches\/(\d+)\/?$/.exec(url.pathname)?.[1];
+		if (!id) return undefined;
+		const parsed = Number(id);
+		return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function parseDurationSeconds(text: string): number | undefined {
+	const match = /(\d+)m\s*(\d+)s\b/i.exec(text);
+	if (!match) return undefined;
+
+	const minutes = Number(match[1]);
+	const seconds = Number(match[2]);
+	if (!Number.isFinite(minutes) || !Number.isFinite(seconds)) return undefined;
+	return minutes * 60 + seconds;
+}
+
+function parseKills(text: string): { first: number; second: number } | undefined {
+	const match = /(\d+)\s*-\s*(\d+)\s+kills\b/i.exec(text);
+	if (!match) return undefined;
+
+	const first = Number(match[1]);
+	const second = Number(match[2]);
+	if (!Number.isSafeInteger(first) || !Number.isSafeInteger(second)) return undefined;
+	return { first, second };
+}
+
+function collectMatchGames($: CheerioAPI): { games: MatchGame[]; warnings: ProviderWarning[] } {
+	const games = new Map<number, MatchGame>();
+	const warnings: ProviderWarning[] = [];
+
+	$('h2').each((_, element) => {
+		const label = cleanText($(element).text());
+		if (!/^game\s+\d+/i.test(label)) return;
+
+		// Walk up from the heading until the card contains both the linked
+		// OpenDota match and the two team summaries. A single header row only
+		// has the OpenDota link, so stopping there would lose the team sides.
+		let card = $(element).parent();
+		for (let depth = 0; depth < 8 && card.length > 0; depth += 1) {
+			if (
+				card.find('a[href*="opendota.com/matches/"]').length > 0 &&
+				(card.find('[data-team-hue]').length >= 2 ||
+					card.find('[role="img"][aria-label*="gold" i]').length > 0)
+			) {
+				break;
+			}
+
+			card = card.parent();
+		}
+
+		if (card.length === 0) return;
+
+		const openDotaLink = card.find('a[href*="opendota.com/matches/"]').first();
+		const matchId = openDotaMatchId(openDotaLink.attr('href'));
+		if (!matchId) {
+			warnings.push(
+				warning(
+					'missing-open-dota-match',
+					`${label} on the match page has no linked OpenDota match id.`
+				)
+			);
+			return;
+		}
+		if (games.has(matchId)) return;
+
+		const teams = collectGameTeams($, card);
+		const netWorthNames = netWorthTeamNames($, card);
+		let radiant =
+			gameTeamByName(teams, netWorthNames[0]) ?? (teams.length >= 2 ? teams[0] : undefined);
+		let dire =
+			gameTeamByName(teams, netWorthNames[1]) ?? (teams.length >= 2 ? teams[1] : undefined);
+
+		if (radiant && dire && radiant.id === dire.id) {
+			radiant = undefined;
+			dire = undefined;
+		}
+
+		if (!radiant || !dire) {
+			warnings.push(
+				warning(
+					'missing-game-teams',
+					`${label} does not expose both Radiant and Dire team identities.`
+				)
+			);
+		}
+
+		const metadata = cleanText(
+			$(element).nextAll('p').first().text() || $(element).parent().find('p').first().text()
+		);
+		const duration = parseDurationSeconds(metadata);
+		const kills = parseKills(metadata);
+		const statusText = cleanText(card.text());
+		const winner =
+			teams.find((team) => {
+				const teamCard = card
+					.find('[data-team-hue]')
+					.filter((_, candidate) => $(candidate).attr('data-team-hue') === team.id)
+					.first();
+				const cardText = cleanText(teamCard.children().first().find('span').last().text());
+				return /\bwin\b/i.test(cardText);
+			}) ??
+			gameTeamByName(
+				teams,
+				card
+					.find('span')
+					.toArray()
+					.map((candidate) => /^(.+?)\s+won\b/i.exec(cleanText($(candidate).text()))?.[1]?.trim())
+					.find((name): name is string => Boolean(name))
+			);
+
+		const game: MatchGame = {
+			label,
+			status: winner ? 'completed' : detectSeriesStatus(metadata || statusText),
+			...(radiant
+				? { radiantTeamId: radiant.id, ...(radiant.name ? { radiantTeamName: radiant.name } : {}) }
+				: {}),
+			...(dire ? { direTeamId: dire.id, ...(dire.name ? { direTeamName: dire.name } : {}) } : {}),
+			...(winner ? { winnerTeamId: winner.id } : {}),
+			...(duration !== undefined ? { durationSeconds: duration } : {}),
+			...(kills && radiant && dire ? { radiantKills: kills.first, direKills: kills.second } : {}),
+			openDotaMatchId: matchId,
+			openDotaUrl: `https://www.opendota.com/matches/${matchId}`
+		};
+
+		games.set(matchId, game);
+	});
+
+	return { games: [...games.values()], warnings };
+}
+
 /**
  * Parses a public /matches/:id series page.
  *
  * The header contains one link per team. Later cards repeat those links, so
  * only the first two unique team ids are kept. Status is read from the header
  * around the kickoff timestamp rather than the whole page, which also contains
- * historical scouting text.
+ * historical scouting text. Completed cards also expose one OpenDota game link
+ * per game plus the Radiant/Dire team identities used for durable history.
  */
 export function parseMatchPage(html: string, matchId: string): ProviderResult<Match> {
 	const $ = cheerio.load(html);
@@ -412,6 +611,17 @@ export function parseMatchPage(html: string, matchId: string): ProviderResult<Ma
 
 	const title = cleanText($('title').text());
 	const label = labelFromText(title) ?? labelFromText(cleanText($('h1').first().text()));
+	const season = findSeasonLink($);
+	const parsedGames = collectMatchGames($);
+	warnings.push(...parsedGames.warnings);
+	if (status === 'completed' && parsedGames.games.length === 0) {
+		warnings.push(
+			warning(
+				'missing-match-games',
+				'The series is completed but no linked OpenDota game cards were found.'
+			)
+		);
+	}
 
 	const data: Match = {
 		id: matchId,
@@ -419,7 +629,9 @@ export function parseMatchPage(html: string, matchId: string): ProviderResult<Ma
 		label,
 		scheduledAt,
 		status,
-		teams
+		teams,
+		...(season ? { season } : {}),
+		games: parsedGames.games
 	};
 
 	return { data, warnings, sourceUrl: data.url };
