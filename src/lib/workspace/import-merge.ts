@@ -11,6 +11,7 @@
 import type { Ggd2lImportResult, Ggd2lImportPlayer, Ggd2lImportRoster } from '../domain/import';
 import type {
 	CompetitionContext,
+	PickPreference,
 	TeamMembership,
 	Workspace,
 	WorkspaceMatchup,
@@ -205,12 +206,19 @@ function upsertPlayer(
 	changed: boolean;
 	warning?: string;
 } {
-	const byGgd2l = workspace.players.find((player) => player.ggd2lPlayerId === imported.sourceId);
-	const byOpenDota =
-		imported.openDotaAccountId !== undefined
-			? workspace.players.find((player) => player.openDotaAccountId === imported.openDotaAccountId)
-			: undefined;
-	const existing = byGgd2l ?? byOpenDota;
+	const matches = workspace.players.filter(
+		(player) =>
+			player.ggd2lPlayerId === imported.sourceId ||
+			(imported.openDotaAccountId !== undefined &&
+				player.openDotaAccountId === imported.openDotaAccountId)
+	);
+	const byGgd2l = matches.find((player) => player.ggd2lPlayerId === imported.sourceId);
+	const byOpenDota = matches.find(
+		(player) =>
+			imported.openDotaAccountId !== undefined &&
+			player.openDotaAccountId === imported.openDotaAccountId
+	);
+	let existing = byGgd2l ?? byOpenDota;
 
 	if (!existing) {
 		const player: WorkspacePlayer = {
@@ -230,21 +238,20 @@ function upsertPlayer(
 	}
 
 	let warning: string | undefined;
-	if (
-		byOpenDota &&
-		!byGgd2l &&
-		existing.ggd2lPlayerId &&
-		existing.ggd2lPlayerId !== imported.sourceId
-	) {
-		warning = `Kept ${existing.name}'s existing GGD2L identity because their OpenDota id matches a different profile.`;
+	const duplicates = matches.filter((player) => player.id !== existing?.id);
+	if (duplicates.length > 0) {
+		const reconciled = reconcileDuplicatePlayers(workspace, existing, duplicates);
+		workspace = reconciled.workspace;
+		existing = reconciled.player;
+		warning = `Merged ${duplicates.length + 1} global identities for ${reconciled.player.name} by GGD2L/OpenDota source id; manual notes, memberships, and per-position pools were combined.`;
 	}
+
 	if (
-		byGgd2l &&
 		imported.openDotaAccountId !== undefined &&
 		existing.openDotaAccountId !== undefined &&
 		existing.openDotaAccountId !== imported.openDotaAccountId
 	) {
-		warning = `Kept ${existing.name}'s existing OpenDota id instead of replacing it with ${imported.openDotaAccountId}.`;
+		warning ??= `Kept ${existing.name}'s existing OpenDota id instead of replacing it with ${imported.openDotaAccountId}.`;
 	}
 
 	const player: WorkspacePlayer = {
@@ -256,6 +263,7 @@ function upsertPlayer(
 			: {})
 	};
 	const changed =
+		duplicates.length > 0 ||
 		player.name !== existing.name ||
 		player.ggd2lPlayerId !== existing.ggd2lPlayerId ||
 		player.openDotaAccountId !== existing.openDotaAccountId;
@@ -265,7 +273,7 @@ function upsertPlayer(
 			? {
 					...workspace,
 					players: workspace.players.map((candidate) =>
-						candidate.id === existing.id ? player : candidate
+						candidate.id === existing?.id ? player : candidate
 					)
 				}
 			: workspace,
@@ -274,6 +282,126 @@ function upsertPlayer(
 		changed,
 		...(warning ? { warning } : {})
 	};
+}
+
+/**
+ * A GGD2L id and an OpenDota id can separately match two local identities when
+ * an earlier import saw only one source id. Keep the GGD2L-matched record as the
+ * canonical identity, then move every membership and preference onto it without
+ * dropping manual positions, notes, exclusions, or per-position pools.
+ */
+function reconcileDuplicatePlayers(
+	workspace: Workspace,
+	canonical: WorkspacePlayer,
+	duplicates: readonly WorkspacePlayer[]
+): { workspace: Workspace; player: WorkspacePlayer } {
+	const duplicateIds = new Set(duplicates.map((player) => player.id));
+	let note = canonical.note;
+
+	for (const duplicate of duplicates) {
+		if (duplicate.note && duplicate.note !== note) {
+			note = note ? `${note}\n\n${duplicate.note}` : duplicate.note;
+		}
+	}
+
+	const duplicateGgd2lId = duplicates.find((candidate) => candidate.ggd2lPlayerId)?.ggd2lPlayerId;
+	const duplicateOpenDotaId = duplicates.find(
+		(candidate) => candidate.openDotaAccountId !== undefined
+	)?.openDotaAccountId;
+	const player: WorkspacePlayer = {
+		...canonical,
+		...(canonical.ggd2lPlayerId
+			? { ggd2lPlayerId: canonical.ggd2lPlayerId }
+			: duplicateGgd2lId
+				? { ggd2lPlayerId: duplicateGgd2lId }
+				: {}),
+		...(canonical.openDotaAccountId !== undefined
+			? { openDotaAccountId: canonical.openDotaAccountId }
+			: duplicateOpenDotaId !== undefined
+				? { openDotaAccountId: duplicateOpenDotaId }
+				: {}),
+		...(note ? { note } : {})
+	};
+
+	const players = workspace.players
+		.filter((candidate) => !duplicateIds.has(candidate.id))
+		.map((candidate) => (candidate.id === canonical.id ? player : candidate));
+
+	const memberships = workspace.memberships.filter(
+		(membership) => !duplicateIds.has(membership.playerId)
+	);
+	for (const duplicate of duplicates) {
+		for (const membership of workspace.memberships.filter(
+			(candidate) => candidate.playerId === duplicate.id
+		)) {
+			const targetIndex = memberships.findIndex(
+				(candidate) =>
+					candidate.contextId === membership.contextId && candidate.teamId === membership.teamId
+			);
+			if (targetIndex >= 0) {
+				const target = memberships[targetIndex];
+				if (target) memberships[targetIndex] = mergeMembership(target, membership);
+			} else {
+				memberships.push({ ...membership, playerId: canonical.id });
+			}
+		}
+	}
+
+	const preferences = workspace.preferences.filter(
+		(preference) => !duplicateIds.has(preference.playerId)
+	);
+	for (const duplicate of duplicates) {
+		for (const preference of workspace.preferences.filter(
+			(candidate) => candidate.playerId === duplicate.id
+		)) {
+			const targetIndex = preferences.findIndex(
+				(candidate) =>
+					candidate.playerId === canonical.id &&
+					candidate.position === preference.position &&
+					candidate.heroId === preference.heroId
+			);
+			if (targetIndex >= 0) {
+				const target = preferences[targetIndex];
+				if (target) {
+					preferences[targetIndex] = mergePreference(target, preference);
+				}
+			} else {
+				preferences.push({ ...preference, playerId: canonical.id });
+			}
+		}
+	}
+
+	return {
+		workspace: { ...workspace, players, memberships, preferences },
+		player
+	};
+}
+
+function mergeMembership(a: TeamMembership, b: TeamMembership): TeamMembership {
+	const preferB = a.source !== 'manual' && b.source === 'manual';
+	const position = preferB ? (b.position ?? a.position) : (a.position ?? b.position);
+	const membership: TeamMembership = {
+		...a,
+		playerId: a.playerId,
+		source: a.source === 'manual' || b.source === 'manual' ? 'manual' : 'ggd2l',
+		...((a.importedAt ?? b.importedAt) ? { importedAt: a.importedAt ?? b.importedAt } : {})
+	};
+	if (position !== undefined) membership.position = position;
+	else delete membership.position;
+	return membership;
+}
+
+function mergePreference(a: PickPreference, b: PickPreference): PickPreference {
+	const chosen = a.source !== 'manual' && b.source === 'manual' ? b : a;
+	const other = chosen === a ? b : a;
+	const preference: PickPreference = {
+		...chosen,
+		playerId: a.playerId,
+		...((chosen.note ?? other.note) ? { note: chosen.note ?? other.note } : {})
+	};
+	if (a.excluded === true || b.excluded === true) preference.excluded = true;
+	else delete preference.excluded;
+	return preference;
 }
 
 function upsertMembership(
@@ -341,7 +469,26 @@ function upsertMatchup(
 	result: Ggd2lImportResult,
 	now: string
 ): { workspace: Workspace; matchup: WorkspaceMatchup } {
-	const existing = workspace.matchups.find((matchup) => matchup.contextId === contextId);
+	const candidates = workspace.matchups.filter((matchup) => matchup.contextId === contextId);
+	const seriesId = result.nextSeries?.id;
+
+	let existing = seriesId
+		? candidates.find((matchup) => matchup.nextSeries?.id === seriesId)
+		: undefined;
+	existing ??= candidates.find(
+		(matchup) => !matchup.nextSeries?.id && matchup.ourTeamId === ourTeamId
+	);
+	if (!existing && !seriesId) {
+		existing = candidates.find((matchup) => hasTeamPair(matchup, ourTeamId, opponentTeamId));
+	}
+
+	const manualOpponent =
+		existing?.opponentTeamId !== undefined &&
+		opponentTeamId !== undefined &&
+		isManualTeam(workspace, existing.opponentTeamId);
+	const nextOpponentId = manualOpponent
+		? existing?.opponentTeamId
+		: (opponentTeamId ?? existing?.opponentTeamId);
 	const nextSeries = mergeNextSeries(existing?.nextSeries, result);
 
 	if (existing) {
@@ -349,7 +496,7 @@ function upsertMatchup(
 			...existing,
 			contextId,
 			...(ourTeamId ? { ourTeamId } : {}),
-			...(opponentTeamId ? { opponentTeamId } : {}),
+			...(nextOpponentId ? { opponentTeamId: nextOpponentId } : {}),
 			...(nextSeries ? { nextSeries } : {}),
 			importedAt: now
 		};
@@ -357,7 +504,7 @@ function upsertMatchup(
 			workspace: {
 				...workspace,
 				matchups: workspace.matchups.map((candidate) =>
-					candidate.id === existing.id ? matchup : candidate
+					candidate.id === existing?.id ? matchup : candidate
 				)
 			},
 			matchup
@@ -376,6 +523,21 @@ function upsertMatchup(
 		workspace: { ...workspace, matchups: [...workspace.matchups, matchup] },
 		matchup
 	};
+}
+
+function hasTeamPair(
+	matchup: WorkspaceMatchup,
+	ourTeamId: string | undefined,
+	opponentTeamId: string | undefined
+): boolean {
+	if (!ourTeamId || matchup.ourTeamId !== ourTeamId) return false;
+	if (opponentTeamId) return matchup.opponentTeamId === opponentTeamId;
+	return matchup.opponentTeamId === undefined;
+}
+
+function isManualTeam(workspace: Workspace, teamId: string): boolean {
+	const team = workspace.teams.find((candidate) => candidate.id === teamId);
+	return team !== undefined && team.sourceId === undefined;
 }
 
 function mergeNextSeries(

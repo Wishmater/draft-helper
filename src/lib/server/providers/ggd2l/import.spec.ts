@@ -189,6 +189,78 @@ describe('importGgd2lProfile', () => {
 		expect(result.warnings.map((warning) => warning.code)).toContain('team-page-failed');
 	});
 
+	it('does not import our own team as the opponent when the match page is partial', async () => {
+		const map = pages();
+		map.set(
+			'matches/match-1',
+			`<html><head><title>Partial series</title></head><body><main>
+				<header><a href="/teams/team-1">Our Team</a><time datetime="2026-12-12T22:00:00.000Z">Sat</time></header>
+			</main></body></html>`
+		);
+		const { provider } = providerFor(map);
+
+		const result = await importGgd2lProfile('profile-1', { provider, now: () => T0 });
+
+		expect(result.opponentTeam).toBeUndefined();
+		expect(result.opponentRoster).toBeUndefined();
+		expect(result.warnings.map((warning) => warning.code)).toContain('opponent-lookup-failed');
+	});
+
+	it('keeps two imports without any season or series identity in separate contexts', async () => {
+		const map = new Map<string, string>([
+			[
+				'players/profile-1',
+				`<html><body><main><h1>Alpha</h1><a href="/teams/team-1">Our Team</a></main></body></html>`
+			],
+			[
+				'teams/team-1',
+				`<html><body><main><h1>Our Team</h1><ul>
+					<li><a href="/players/profile-1">Alpha</a><span title="Pos 1 · Carry">1</span></li>
+				</ul></main></body></html>`
+			]
+		]);
+		const { provider } = providerFor(map);
+
+		const first = await importGgd2lProfile('profile-1', { provider, now: () => T0 });
+		const second = await importGgd2lProfile('profile-1', {
+			provider,
+			now: () => new Date('2026-12-06T13:00:00.000Z')
+		});
+
+		expect(first.context.sourceId).toMatch(/^unknown:/);
+		expect(second.context.sourceId).toMatch(/^unknown:/);
+		expect(first.context.sourceId).not.toBe(second.context.sourceId);
+		expect(first.warnings.map((warning) => warning.code)).toContain('manual-season-required');
+		expect(second.warnings.map((warning) => warning.code)).toContain('manual-season-required');
+	});
+
+	it('uses the next series as a stable context fallback when season markup is missing', async () => {
+		const map = pages();
+		map.set(
+			'players/profile-1',
+			`<html><body><main><h1>Alpha</h1>
+				<a href="/teams/team-1">Our Team</a>
+				<a href="/matches/match-1">Next series Week 5</a>
+				<a href="https://www.opendota.com/players/111">OpenDota ↗</a>
+			</main></body></html>`
+		);
+		map.set(
+			'teams/team-1',
+			`<html><body><main><h1>Our Team</h1>
+				<a href="/matches/match-1">Next series Week 5</a>
+				<ul><li><a href="/players/profile-1">Alpha</a><span title="Pos 1 · Carry">1</span></li></ul>
+			</main></body></html>`
+		);
+		const { provider } = providerFor(map);
+
+		const first = await importGgd2lProfile('profile-1', { provider, now: () => T0 });
+		const second = await importGgd2lProfile('profile-1', { provider, now: () => T1 });
+
+		expect(first.context.sourceId).toBe('series:match-1');
+		expect(second.context.sourceId).toBe('series:match-1');
+		expect(first.warnings.map((warning) => warning.code)).toContain('manual-season-required');
+	});
+
 	it('returns partial data instead of throwing when markup is missing', async () => {
 		const map = pages();
 		map.set('players/profile-1', '<html><body><main><h1>Changed</h1></main></body></html>');

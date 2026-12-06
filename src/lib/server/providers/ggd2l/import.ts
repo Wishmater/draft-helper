@@ -18,7 +18,14 @@ import type {
 	Ggd2lImportStageStatus,
 	Ggd2lImportWarning
 } from '../../../domain/import';
-import type { Match, ProviderWarning, SeriesRef, Team, TeamRef } from '../../../domain/types';
+import type {
+	CompetitionRef,
+	Match,
+	ProviderWarning,
+	SeriesRef,
+	Team,
+	TeamRef
+} from '../../../domain/types';
 import { Ggd2lError } from './client';
 import { getGgd2lProvider, type Ggd2lPageResult, type Ggd2lProvider } from './provider';
 
@@ -85,6 +92,7 @@ export async function importGgd2lProfile(
 	const parsed = parseGgd2lProfileInput(input);
 	const provider = options.provider ?? (await getGgd2lProvider());
 	const requestLimit = options.requestLimit ?? MAX_IMPORT_UPSTREAM_REQUESTS;
+	const fetchedAt = (options.now?.() ?? new Date()).toISOString();
 	const warnings: Ggd2lImportWarning[] = [];
 	const stages: Ggd2lImportStageResult[] = [];
 	let requests = 0;
@@ -141,21 +149,16 @@ export async function importGgd2lProfile(
 
 	const ourTeamRef = team?.value.data ?? playerData.team;
 	const season = playerData.season ?? team?.value.data.season;
-	const context: Ggd2lImportContext = {
-		sourceId: season?.id ?? `team:${ourTeamRef?.id ?? `player:${parsed.playerId}`}`,
-		name: season?.name ?? 'GGD2L',
-		url: season?.url
-	};
-	if (!season) {
-		warnings.push({
-			stage: 'player',
-			code: 'missing-season',
-			message:
-				'No season/competition link was found. The team is used as the context key and may merge another season of the same team.'
-		});
-	}
-
 	const nextSeries = team?.value.data.nextSeries ?? playerData.nextSeries;
+	const context = buildContext(
+		season,
+		nextSeries,
+		ourTeamRef,
+		parsed.playerId,
+		fetchedAt,
+		warnings
+	);
+
 	let opponentRef: TeamRef | undefined;
 	let opponentTeam: { value: Ggd2lPageResult<Team> } | undefined;
 	let match: { value: Ggd2lPageResult<Match> } | undefined;
@@ -175,11 +178,8 @@ export async function importGgd2lProfile(
 			warnFromProvider('next-series', match?.value.warnings ?? [], warnings);
 			stale = (match?.value.stale ?? false) || stale;
 			opponentRef = match.value.data.teams.find((teamRef) => teamRef.id !== ourTeamRef?.id);
-			if (!opponentRef && match.value.data.teams.length > 0) {
-				opponentRef = match.value.data.teams[1] ?? match.value.data.teams[0];
-			}
 			if (!opponentRef) {
-				throw new Error('match page did not name an opponent team');
+				throw new Error('match page did not name a distinct opponent team');
 			}
 			stages.push(stage('opponent', 'ok', opponentRef.name ?? 'Opponent found'));
 		} catch (error) {
@@ -349,7 +349,7 @@ export async function importGgd2lProfile(
 		opponentRoster,
 		warnings,
 		stages,
-		fetchedAt: (options.now?.() ?? new Date()).toISOString(),
+		fetchedAt,
 		stale,
 		requests,
 		cacheHits,
@@ -366,6 +366,52 @@ export async function importGgd2lProfile(
 		else cacheHits += 1;
 		return { value };
 	}
+}
+
+function buildContext(
+	season: CompetitionRef | undefined,
+	nextSeries: SeriesRef | undefined,
+	ourTeam: TeamRef | undefined,
+	playerId: string,
+	fetchedAt: string,
+	warnings: Ggd2lImportWarning[]
+): Ggd2lImportContext {
+	if (season) {
+		return {
+			sourceId: season.id,
+			name: season.name ?? 'GGD2L',
+			url: season.url
+		};
+	}
+
+	const seriesKey = nextSeries?.id ? `series:${nextSeries.id}` : undefined;
+	const fallbackKey = seriesKey ?? `unknown:${playerId}:${fetchedAt}:${isolationSuffix()}`;
+
+	warnings.push({
+		stage: 'player',
+		code: 'missing-season',
+		message: seriesKey
+			? 'No season/competition link was found. The next series is used as an isolated context key so another season cannot be overwritten.'
+			: 'No season/competition link or upcoming series was found. This import is stored in an isolated context.'
+	});
+	warnings.push({
+		stage: 'player',
+		code: 'manual-season-required',
+		message:
+			'Confirm or set the season/competition manually; imports without a stable season or series identity never merge into an existing unknown-season context.'
+	});
+
+	return {
+		sourceId: fallbackKey,
+		name: seriesKey ? 'GGD2L (series context)' : 'GGD2L (season unknown)',
+		...(ourTeam ? { url: ourTeam.url } : {})
+	};
+}
+
+function isolationSuffix(): string {
+	const uuid = globalThis.crypto?.randomUUID?.();
+	if (uuid) return uuid;
+	return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
 
 function warnFromProvider(

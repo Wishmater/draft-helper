@@ -281,6 +281,199 @@ describe('applyGgd2lImport', () => {
 		expect(second.preferences).toHaveLength(2);
 	});
 
+	it('reconciles split GGD2L and OpenDota identities, memberships, and pools', () => {
+		const first = applyGgd2lImport(
+			workspace(),
+			result({
+				player: player('profile-1', 'Alpha'),
+				ourRoster: {
+					team: result().ourTeam!,
+					history: [],
+					players: [player('profile-1', 'Alpha')]
+				},
+				opponentTeam: undefined,
+				opponentRoster: undefined,
+				nextSeries: undefined
+			}),
+			{ now: NOW }
+		).workspace;
+
+		const second = applyGgd2lImport(
+			first,
+			result({
+				context: { sourceId: 'season-3', name: 'Season 3' },
+				player: player('other-profile', 'Alpha Manual', 111, 3),
+				ourTeam: { id: 'team-3', name: 'New Team', url: 'https://us.ggd2l.com/teams/team-3' },
+				ourRoster: {
+					team: { id: 'team-3', name: 'New Team', url: 'https://us.ggd2l.com/teams/team-3' },
+					history: [],
+					players: [player('other-profile', 'Alpha Manual', 111, 3)]
+				},
+				opponentTeam: undefined,
+				opponentRoster: undefined,
+				nextSeries: undefined
+			}),
+			{ now: '2026-12-06T13:00:00.000Z' }
+		).workspace;
+
+		const openDotaPlayer = second.players.find((candidate) => candidate.openDotaAccountId === 111);
+		if (!openDotaPlayer) throw new Error('Expected the OpenDota-only identity');
+		second.players = second.players.map((candidate) =>
+			candidate.id === openDotaPlayer.id ? { ...candidate, note: 'Manual split note' } : candidate
+		);
+		second.preferences = [
+			...second.preferences,
+			{
+				id: 'pref-split',
+				playerId: openDotaPlayer.id,
+				position: 3,
+				heroId: 13,
+				order: 0,
+				source: 'manual',
+				note: 'Manual split pool'
+			}
+		];
+
+		const reconciled = applyGgd2lImport(second, result(), {
+			now: '2026-12-06T14:00:00.000Z'
+		});
+
+		const players = reconciled.workspace.players.filter(
+			(candidate) => candidate.ggd2lPlayerId === 'profile-1' || candidate.openDotaAccountId === 111
+		);
+		expect(players).toHaveLength(1);
+		expect(players[0]?.note).toBe('Manual split note');
+		expect(
+			reconciled.workspace.memberships.filter(
+				(membership) => membership.playerId === players[0]?.id
+			)
+		).toHaveLength(2);
+		expect(
+			reconciled.workspace.preferences.find((preference) => preference.id === 'pref-split')
+				?.playerId
+		).toBe(players[0]?.id);
+		expect(reconciled.summary.warnings.join(' ')).toContain('Merged');
+	});
+
+	it('keeps unknown-season imports isolated when their context keys differ', () => {
+		const first = applyGgd2lImport(
+			workspace(),
+			result({ context: { sourceId: 'unknown:first', name: 'GGD2L (season unknown)' } }),
+			{ now: NOW }
+		).workspace;
+		const second = applyGgd2lImport(
+			first,
+			result({
+				context: { sourceId: 'unknown:second', name: 'GGD2L (season unknown)' },
+				ourTeam: { id: 'team-3', name: 'Other Team', url: 'https://us.ggd2l.com/teams/team-3' },
+				opponentTeam: undefined,
+				opponentRoster: undefined
+			}),
+			{ now: '2026-12-06T13:00:00.000Z' }
+		).workspace;
+
+		expect(
+			second.contexts.filter((context) => context.sourceId?.startsWith('unknown:'))
+		).toHaveLength(2);
+		expect(second.matchups).toHaveLength(3);
+	});
+
+	it('keeps two matchups in one season when different teams import', () => {
+		const first = applyGgd2lImport(workspace(), result(), { now: NOW }).workspace;
+
+		const second = applyGgd2lImport(
+			first,
+			result({
+				context: { sourceId: 'season-2', name: 'Season 2' },
+				ourTeam: { id: 'team-3', name: 'Second Team', url: 'https://us.ggd2l.com/teams/team-3' },
+				opponentTeam: {
+					id: 'team-4',
+					name: 'Other Opponent',
+					url: 'https://us.ggd2l.com/teams/team-4'
+				},
+				nextSeries: {
+					id: 'series-2',
+					url: 'https://us.ggd2l.com/matches/series-2',
+					label: 'Week 6',
+					status: 'upcoming'
+				},
+				ourRoster: {
+					team: { id: 'team-3', name: 'Second Team', url: 'https://us.ggd2l.com/teams/team-3' },
+					history: [],
+					players: []
+				},
+				opponentRoster: {
+					team: {
+						id: 'team-4',
+						name: 'Other Opponent',
+						url: 'https://us.ggd2l.com/teams/team-4'
+					},
+					history: [],
+					players: []
+				}
+			}),
+			{ now: '2026-12-06T13:00:00.000Z' }
+		);
+
+		const seasonMatchups = second.workspace.matchups.filter(
+			(matchup) => matchup.contextId === second.summary.contextId
+		);
+		expect(seasonMatchups).toHaveLength(2);
+		expect(seasonMatchups.map((matchup) => matchup.nextSeries?.id).sort()).toEqual([
+			'series-1',
+			'series-2'
+		]);
+		expect(second.workspace.activeMatchupId).toBe(second.summary.matchupId);
+	});
+
+	it('preserves a manually completed opponent when the same partial matchup is refreshed', () => {
+		const partial = applyGgd2lImport(
+			workspace(),
+			result({
+				opponentTeam: undefined,
+				opponentRoster: undefined,
+				nextSeries: undefined
+			}),
+			{ now: NOW }
+		).workspace;
+		const partialMatchup = activeMatchup(partial);
+		if (!partialMatchup) throw new Error('Expected partial matchup');
+		const manualTeam = { id: 'manual-rival', name: 'Manual Rival' };
+		const withManualCompletion: Workspace = {
+			...partial,
+			teams: [...partial.teams, manualTeam],
+			matchups: partial.matchups.map((matchup) =>
+				matchup.id === partialMatchup.id
+					? {
+							...matchup,
+							opponentTeamId: manualTeam.id,
+							nextSeries: { label: 'Manual week' }
+						}
+					: matchup
+			)
+		};
+
+		const refreshed = applyGgd2lImport(withManualCompletion, result(), {
+			now: '2026-12-06T13:00:00.000Z'
+		});
+
+		const active = activeMatchup(refreshed.workspace);
+		expect(active?.opponentTeamId).toBe(manualTeam.id);
+		expect(active?.nextSeries).toMatchObject({ id: 'series-1', label: 'Manual week' });
+	});
+
+	it('keeps a previous valid opponent when a later refresh omits it', () => {
+		const first = applyGgd2lImport(workspace(), result(), { now: NOW }).workspace;
+		const refreshed = applyGgd2lImport(
+			first,
+			result({ opponentTeam: undefined, opponentRoster: undefined }),
+			{ now: '2026-12-06T13:00:00.000Z' }
+		).workspace;
+
+		expect(activeMatchup(refreshed)?.opponentTeamId).toBeDefined();
+		expect(rosterForSide(refreshed, 'opponent')).toHaveLength(1);
+	});
+
 	it('keeps successful team data and allows manual completion when the opponent is missing', () => {
 		const merged = applyGgd2lImport(
 			workspace(),
@@ -334,9 +527,12 @@ describe('applyGgd2lImport', () => {
 
 		const merged = applyGgd2lImport(withLabel, result(), { now: NOW });
 
+		const manualMatchup = merged.workspace.matchups.find((entry) => entry.id === matchup.id);
+		expect(manualMatchup?.nextSeries?.label).toBe('Manual label');
+		expect(manualMatchup?.contextId).toBe('context-ggd2l');
 		expect(activeMatchup(merged.workspace)?.nextSeries).toMatchObject({
 			id: 'series-1',
-			label: 'Manual label',
+			label: 'Week 5',
 			status: 'upcoming'
 		});
 	});

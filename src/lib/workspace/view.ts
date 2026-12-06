@@ -107,5 +107,6 @@ export function matchupLabel(workspace: Workspace, matchup: WorkspaceMatchup): s
 	const us = teamById(workspace, matchup.ourTeamId)?.name ?? 'Our team';
 	const them = teamById(workspace, matchup.opponentTeamId)?.name ?? 'Opponent';
 	const contextName = context?.name ? `${context.name} · ` : '';
-	return `${contextName}${us} vs ${them}`;
+	const seriesName = matchup.nextSeries?.label ? `${matchup.nextSeries.label} · ` : '';
+	return `${contextName}${seriesName}${us} vs ${them}`;
 }
