@@ -176,6 +176,139 @@ describe('workspace serialization', () => {
 		});
 	});
 
+	it('migrates Task 04 sequential hero ids to canonical OpenDota ids', () => {
+		const raw = {
+			schemaVersion: 1,
+			id: 'task-04-workspace',
+			name: 'Old manual plan',
+			createdAt: NOW,
+			updatedAt: NOW,
+			players: [
+				{ id: 'us-1', name: 'Alpha', side: 'us', position: 1 },
+				{ id: 'opp-1', name: 'Bravo', side: 'opponent', position: 2 }
+			],
+			preferences: [
+				{
+					id: 'pref-1',
+					playerId: 'us-1',
+					position: 1,
+					heroId: 121,
+					heroName: 'Mars',
+					order: 0,
+					source: 'manual'
+				},
+				{
+					id: 'pref-2',
+					playerId: 'us-1',
+					position: 1,
+					heroId: 10,
+					heroName: 'Morphling',
+					order: 1,
+					source: 'manual'
+				},
+				{
+					id: 'pref-3',
+					playerId: 'opp-1',
+					position: 2,
+					heroId: 127,
+					heroName: 'Kez',
+					order: 0,
+					source: 'manual'
+				},
+				{
+					id: 'pref-4',
+					playerId: 'opp-1',
+					position: 2,
+					heroId: 119,
+					heroName: 'Void Spirit',
+					order: 1,
+					source: 'manual'
+				}
+			],
+			counterRules: [
+				{
+					id: 'counter-1',
+					plannedHeroId: 126,
+					plannedHeroName: 'Ringmaster',
+					enemyHeroId: 125,
+					enemyHeroName: 'Muerta',
+					order: 0
+				}
+			],
+			counterOverrides: [{ id: 'override-1', plannedHeroId: 120, enemyHeroId: 123 }]
+		};
+
+		const result = parseStoredWorkspace(JSON.stringify(raw), { now: NOW });
+
+		expect(result.ok).toBe(true);
+		if (!result.ok) throw new Error('Expected Task 04 workspace to parse');
+
+		expect(result.migratedFrom).toBe(1);
+		expect(result.workspace.schemaVersion).toBe(WORKSPACE_SCHEMA_VERSION);
+		expect(result.warnings).toContain(
+			'Updated 7 Task 04 hero references to canonical OpenDota ids.'
+		);
+
+		expect(
+			result.workspace.preferences.map((preference) => ({
+				heroId: preference.heroId,
+				heroName: preference.heroName
+			}))
+		).toEqual([
+			{ heroId: 129, heroName: 'Mars' },
+			{ heroId: 10, heroName: 'Morphling' },
+			{ heroId: 145, heroName: 'Kez' },
+			{ heroId: 126, heroName: 'Void Spirit' }
+		]);
+
+		expect(result.workspace.counterRules[0]).toMatchObject({
+			plannedHeroId: 131,
+			plannedHeroName: 'Ring Master',
+			enemyHeroId: 138,
+			enemyHeroName: 'Muerta'
+		});
+		expect(result.workspace.counterOverrides[0]).toMatchObject({
+			plannedHeroId: 128,
+			enemyHeroId: 136
+		});
+	});
+
+	it('does not remap canonical ids in a current schema workspace', () => {
+		const current: Workspace = {
+			...createEmptyWorkspace({ id: 'current', name: 'Current', now: NOW }),
+			players: [{ id: 'us-1', name: 'Alpha', side: 'us', position: 1 }],
+			preferences: [
+				{
+					id: 'pref-1',
+					playerId: 'us-1',
+					position: 1,
+					heroId: 119,
+					heroName: 'Dark Willow',
+					order: 0,
+					source: 'manual'
+				},
+				{
+					id: 'pref-2',
+					playerId: 'us-1',
+					position: 1,
+					heroId: 129,
+					heroName: 'Mars',
+					order: 1,
+					source: 'manual'
+				}
+			]
+		};
+
+		const result = parseStoredWorkspace(serializeWorkspace(current), { now: NOW });
+
+		expect(result.ok).toBe(true);
+		if (!result.ok) throw new Error('Expected current workspace to parse');
+
+		expect(result.migratedFrom).toBeUndefined();
+		expect(result.workspace.preferences.map((preference) => preference.heroId)).toEqual([119, 129]);
+		expect(result.warnings.some((warning) => warning.includes('Task 04'))).toBe(false);
+	});
+
 	it('drops malformed entries and keeps valid ones with warnings', () => {
 		const validPreference = {
 			id: 'pref-1',

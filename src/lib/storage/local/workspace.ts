@@ -6,6 +6,7 @@
  */
 
 import type { SeriesStatus } from '../../domain/types';
+import { findHero } from '../../domain/heroes';
 import type {
 	CounterOverride,
 	CounterRule,
@@ -18,7 +19,7 @@ import type {
 	WorkspaceTeam
 } from '../../domain/workspace';
 
-export const WORKSPACE_SCHEMA_VERSION = 1;
+export const WORKSPACE_SCHEMA_VERSION = 2;
 
 export interface WorkspaceParseSuccess {
 	ok: true;
@@ -61,9 +62,35 @@ type WorkspaceMigration = (
  * formalized: preferences and counter rules may exist, but there is no schema
  * version, override list, or workspace metadata. Migration keeps those records
  * and fills the missing fields before normal validation.
+ *
+ * Schema 1 was created by Task 04's first manual UI, which numbered heroes
+ * sequentially instead of using canonical OpenDota ids. Version 2 remaps the
+ * affected references; see TASK04_HERO_ID_REMAP.
  */
 const MIGRATIONS: Record<number, WorkspaceMigration> = {
-	0: migrateUnversionedWorkspace
+	0: migrateUnversionedWorkspace,
+	1: migrateTask04HeroIds
+};
+
+/**
+ * Hero ids 115-127 in the first Task 04 catalogue were sequential slots, not
+ * canonical OpenDota ids. Every affected reference must be remapped before the
+ * report is rendered. Early ids (through Monkey King at 114) already matched.
+ */
+const TASK04_HERO_ID_REMAP: Readonly<Record<number, number>> = {
+	115: 119, // Dark Willow
+	116: 120, // Pangolier
+	117: 121, // Grimstroke
+	118: 123, // Hoodwink
+	119: 126, // Void Spirit
+	120: 128, // Snapfire
+	121: 129, // Mars
+	122: 135, // Dawnbreaker
+	123: 136, // Marci
+	124: 137, // Primal Beast
+	125: 138, // Muerta
+	126: 131, // Ring Master
+	127: 145 // Kez
 };
 
 export function createEmptyWorkspace(options: WorkspaceCreateOptions = {}): Workspace {
@@ -199,6 +226,105 @@ function migrateLegacyCounterRules(value: unknown): unknown[] {
 			order: typeof entry.order === 'number' && Number.isFinite(entry.order) ? entry.order : index
 		};
 	});
+}
+
+function migrateTask04HeroIds(
+	raw: Record<string, unknown>,
+	_context: MigrationContext,
+	warnings: string[]
+): Record<string, unknown> {
+	let remapped = 0;
+
+	const preferences = mapRawRecords(raw.preferences, (entry) => {
+		const heroId = asNonNegativeInteger(entry.heroId);
+		if (heroId === undefined) return entry;
+
+		const canonicalId = TASK04_HERO_ID_REMAP[heroId] ?? heroId;
+		if (canonicalId !== heroId) remapped += 1;
+
+		const hero = findHero(canonicalId);
+		return {
+			...entry,
+			heroId: canonicalId,
+			...(hero ? { heroName: hero.name } : {})
+		};
+	});
+
+	const counterRules = mapRawRecords(raw.counterRules, (entry) => {
+		let next = entry;
+
+		const plannedHeroId = asNonNegativeInteger(entry.plannedHeroId);
+		if (plannedHeroId !== undefined) {
+			const canonicalId = TASK04_HERO_ID_REMAP[plannedHeroId] ?? plannedHeroId;
+			if (canonicalId !== plannedHeroId) remapped += 1;
+
+			const hero = findHero(canonicalId);
+			next = {
+				...next,
+				plannedHeroId: canonicalId,
+				...(hero ? { plannedHeroName: hero.name } : {})
+			};
+		}
+
+		const enemyHeroId = asNonNegativeInteger(entry.enemyHeroId);
+		if (enemyHeroId !== undefined) {
+			const canonicalId = TASK04_HERO_ID_REMAP[enemyHeroId] ?? enemyHeroId;
+			if (canonicalId !== enemyHeroId) remapped += 1;
+
+			const hero = findHero(canonicalId);
+			next = {
+				...next,
+				enemyHeroId: canonicalId,
+				...(hero ? { enemyHeroName: hero.name } : {})
+			};
+		}
+
+		return next;
+	});
+
+	const counterOverrides = mapRawRecords(raw.counterOverrides, (entry) => {
+		let next = entry;
+
+		const plannedHeroId = asNonNegativeInteger(entry.plannedHeroId);
+		if (plannedHeroId !== undefined) {
+			const canonicalId = TASK04_HERO_ID_REMAP[plannedHeroId] ?? plannedHeroId;
+			if (canonicalId !== plannedHeroId) remapped += 1;
+			next = { ...next, plannedHeroId: canonicalId };
+		}
+
+		const enemyHeroId = asNonNegativeInteger(entry.enemyHeroId);
+		if (enemyHeroId !== undefined) {
+			const canonicalId = TASK04_HERO_ID_REMAP[enemyHeroId] ?? enemyHeroId;
+			if (canonicalId !== enemyHeroId) remapped += 1;
+			next = { ...next, enemyHeroId: canonicalId };
+		}
+
+		return next;
+	});
+
+	if (remapped > 0) {
+		warnings.push(
+			`Updated ${remapped} Task 04 hero reference${remapped === 1 ? '' : 's'} to canonical OpenDota ids.`
+		);
+	}
+
+	return {
+		...raw,
+		schemaVersion: 2,
+		preferences,
+		counterRules,
+		counterOverrides
+	};
+}
+
+function mapRawRecords(
+	value: unknown,
+	map: (entry: Record<string, unknown>) => Record<string, unknown>
+): unknown {
+	if (!Array.isArray(value)) return value;
+
+	const entries = value as unknown[];
+	return entries.map((entry) => (isRecord(entry) ? map(entry) : entry));
 }
 
 function normalizeWorkspace(

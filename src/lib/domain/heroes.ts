@@ -1,9 +1,10 @@
 /**
  * Local Dota 2 hero catalogue used by the manual editors.
  *
- * The ids match the game/OpenDota `hero_id` field so manual records stay
- * compatible with later provider imports. Only the name is needed for the
- * manual workflow; richer constants belong to the provider phase.
+ * Snapshot of `https://api.opendota.com/api/constants/heroes` taken on
+ * 2026-12-06. `id` is the canonical OpenDota/game `hero_id`; ids are not
+ * sequential, and `name` is OpenDota's canonical `localized_name`. Keeping the
+ * snapshot local means the manual workflow needs no runtime provider call.
  */
 
 export interface DotaHero {
@@ -11,7 +12,7 @@ export interface DotaHero {
 	name: string;
 }
 
-/** Hero ids 1-127, in game-id order. Id 24 is intentionally unused. */
+/** Canonical OpenDota hero ids, in id order. Missing ids are intentionally absent. */
 export const DOTA_HEROES = [
 	{ id: 1, name: 'Anti-Mage' },
 	{ id: 2, name: 'Axe' },
@@ -87,7 +88,7 @@ export const DOTA_HEROES = [
 	{ id: 73, name: 'Alchemist' },
 	{ id: 74, name: 'Invoker' },
 	{ id: 75, name: 'Silencer' },
-	{ id: 76, name: 'Outworld Destroyer' },
+	{ id: 76, name: 'Outworld Devourer' },
 	{ id: 77, name: 'Lycan' },
 	{ id: 78, name: 'Brewmaster' },
 	{ id: 79, name: 'Shadow Demon' },
@@ -126,19 +127,20 @@ export const DOTA_HEROES = [
 	{ id: 112, name: 'Winter Wyvern' },
 	{ id: 113, name: 'Arc Warden' },
 	{ id: 114, name: 'Monkey King' },
-	{ id: 115, name: 'Dark Willow' },
-	{ id: 116, name: 'Pangolier' },
-	{ id: 117, name: 'Grimstroke' },
-	{ id: 118, name: 'Hoodwink' },
-	{ id: 119, name: 'Void Spirit' },
-	{ id: 120, name: 'Snapfire' },
-	{ id: 121, name: 'Mars' },
-	{ id: 122, name: 'Dawnbreaker' },
-	{ id: 123, name: 'Marci' },
-	{ id: 124, name: 'Primal Beast' },
-	{ id: 125, name: 'Muerta' },
-	{ id: 126, name: 'Ringmaster' },
-	{ id: 127, name: 'Kez' }
+	{ id: 119, name: 'Dark Willow' },
+	{ id: 120, name: 'Pangolier' },
+	{ id: 121, name: 'Grimstroke' },
+	{ id: 123, name: 'Hoodwink' },
+	{ id: 126, name: 'Void Spirit' },
+	{ id: 128, name: 'Snapfire' },
+	{ id: 129, name: 'Mars' },
+	{ id: 131, name: 'Ring Master' },
+	{ id: 135, name: 'Dawnbreaker' },
+	{ id: 136, name: 'Marci' },
+	{ id: 137, name: 'Primal Beast' },
+	{ id: 138, name: 'Muerta' },
+	{ id: 145, name: 'Kez' },
+	{ id: 155, name: 'Largo' }
 ] as const satisfies readonly DotaHero[];
 
 /** Alphabetical options for native selects: mobile keyboards can type to search. */
