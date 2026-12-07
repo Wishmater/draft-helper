@@ -1,0 +1,279 @@
+import { join } from 'node:path';
+import { PGlite } from '@electric-sql/pglite';
+import { drizzle } from 'drizzle-orm/pglite';
+import { migrate } from 'drizzle-orm/pglite/migrator';
+import { describe, expect, it } from 'vitest';
+import { createMemoryCacheStore } from '../storage/db/cache-store';
+import { createLeagueRepository } from '../storage/db/league-repository';
+import * as schema from '../storage/db/schema';
+import {
+	DefaultOpenDotaProvider,
+	type OpenDotaClientLike,
+	type OpenDotaProvider
+} from '../providers/opendota/provider';
+import { buildReportEvidence, validateEvidenceRequest } from './evidence';
+
+const MIGRATIONS_FOLDER = join(process.cwd(), 'drizzle');
+const T0 = new Date('2026-12-06T12:00:00.000Z');
+const MATCH_SOURCE = '8984811584';
+const PUB_MATCH_ID = 9100000001;
+
+async function openDatabase() {
+	const client = new PGlite();
+	const db = drizzle(client, { schema });
+	await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+	return { client, db };
+}
+
+async function seedLeague(db: Awaited<ReturnType<typeof openDatabase>>['db']) {
+	const repo = createLeagueRepository(db);
+	const context = await repo.upsertContext(
+		{ source: 'ggd2l', sourceId: 'season-a', name: 'Season A' },
+		T0
+	);
+	const ourTeam = await repo.upsertTeam(
+		{ contextId: context.row.id, source: 'ggd2l', sourceId: 'our-team', name: 'Our Team' },
+		T0
+	);
+	const oppTeam = await repo.upsertTeam(
+		{
+			contextId: context.row.id,
+			source: 'ggd2l',
+			sourceId: 'opp-team',
+			name: 'Opponent Team'
+		},
+		T0
+	);
+	const series = await repo.upsertSeries(
+		{
+			contextId: context.row.id,
+			source: 'ggd2l',
+			sourceId: 'series-1',
+			status: 'completed',
+			warnings: []
+		},
+		T0
+	);
+
+	await repo.saveMatch(
+		{
+			contextId: context.row.id,
+			seriesId: series.row.id,
+			source: 'opendota',
+			sourceId: MATCH_SOURCE,
+			url: `https://www.opendota.com/matches/${MATCH_SOURCE}`,
+			startTime: T0,
+			radiantWin: true,
+			radiantTeamId: ourTeam.row.id,
+			direTeamId: oppTeam.row.id,
+			warnings: [],
+			players: [
+				{
+					accountId: 1000,
+					name: 'Our Player',
+					playerSlot: 0,
+					teamId: ourTeam.row.id,
+					side: 'radiant',
+					heroId: 10,
+					laneRole: 1,
+					position: 1,
+					isWin: true
+				},
+				{
+					accountId: 2000,
+					name: 'Opp Player',
+					playerSlot: 128,
+					teamId: oppTeam.row.id,
+					side: 'dire',
+					heroId: 30,
+					laneRole: 2,
+					position: 2,
+					isWin: false
+				}
+			],
+			actions: [
+				{
+					order: 0,
+					isPick: true,
+					heroId: 30,
+					side: 'dire',
+					teamId: oppTeam.row.id
+				},
+				{
+					order: 1,
+					isPick: false,
+					heroId: 31,
+					side: 'dire',
+					teamId: oppTeam.row.id
+				},
+				{
+					order: 2,
+					isPick: true,
+					heroId: 10,
+					side: 'radiant',
+					teamId: ourTeam.row.id
+				}
+			]
+		},
+		T0
+	);
+
+	return { context, ourTeam, oppTeam };
+}
+
+function fakeClient(): OpenDotaClientLike {
+	return {
+		getPlayerMatches: () =>
+			Promise.resolve({
+				matches: [
+					{
+						matchId: Number(MATCH_SOURCE),
+						heroId: 30,
+						playerSlot: 128,
+						radiantWin: true,
+						startTime: Math.floor(T0.getTime() / 1000),
+						lobbyType: 7,
+						gameMode: 1,
+						leagueId: 0
+					},
+					{
+						matchId: PUB_MATCH_ID,
+						heroId: 30,
+						playerSlot: 128,
+						radiantWin: false,
+						startTime: Math.floor(T0.getTime() / 1000),
+						lobbyType: 7,
+						gameMode: 1,
+						leagueId: 0
+					}
+				],
+				skipped: 0
+			}),
+		getMatchDetails: () => Promise.reject(new Error('not used')),
+		getHeroConstants: () => Promise.reject(new Error('not used'))
+	};
+}
+
+describe('buildReportEvidence', () => {
+	it('wires known league ids into pub normalization and exposes current-team actions', async () => {
+		const { client, db } = await openDatabase();
+		try {
+			await seedLeague(db);
+			const provider = new DefaultOpenDotaProvider({
+				client: fakeClient(),
+				cache: createMemoryCacheStore(),
+				now: () => T0
+			});
+
+			const evidence = await buildReportEvidence(
+				{
+					contextSourceId: 'season-a',
+					contextName: 'Season A',
+					opponentTeamSourceId: 'opp-team',
+					opponentTeamName: 'Opponent Team',
+					players: [
+						{
+							playerId: 'opp-1',
+							side: 'opponent',
+							name: 'Opp Player',
+							position: 2,
+							teamSourceId: 'opp-team',
+							openDotaAccountId: 2000
+						},
+						{
+							playerId: 'us-1',
+							side: 'us',
+							name: 'Our Player',
+							position: 1,
+							teamSourceId: 'our-team',
+							openDotaAccountId: 1000
+						}
+					]
+				},
+				{ db, openDota: provider, now: () => T0 }
+			);
+
+			expect(evidence.team.find((entry) => entry.heroId === 30)).toMatchObject({
+				games: 1,
+				picks: 1,
+				bans: 0
+			});
+			expect(evidence.team.find((entry) => entry.heroId === 31)).toMatchObject({
+				picks: 0,
+				bans: 1
+			});
+
+			const opponent = evidence.players.find((entry) => entry.playerId === 'opp-1');
+			expect(opponent?.league).toEqual([
+				expect.objectContaining({
+					heroId: 30,
+					teamRelation: 'current',
+					games: 1,
+					wins: 0,
+					positionGames: 1
+				})
+			]);
+			// The stored league match id is excluded from pub even though its
+			// OpenDota lobby fields look public, so only PUB_MATCH_ID remains.
+			expect(opponent?.pub).toEqual([expect.objectContaining({ heroId: 30, games: 1, wins: 1 })]);
+			expect(opponent?.warnings).toEqual([]);
+		} finally {
+			await client.close();
+		}
+	});
+
+	it('keeps league evidence and a warning when pub history fails', async () => {
+		const { client, db } = await openDatabase();
+		try {
+			await seedLeague(db);
+			const failing: OpenDotaProvider = {
+				getPlayerHeroHistory: () => Promise.reject(new Error('private profile')),
+				getMatchDetails: () => Promise.reject(new Error('not used')),
+				getHeroConstants: () => Promise.reject(new Error('not used'))
+			};
+
+			const evidence = await buildReportEvidence(
+				{
+					contextSourceId: 'season-a',
+					opponentTeamSourceId: 'opp-team',
+					players: [
+						{
+							playerId: 'opp-1',
+							side: 'opponent',
+							name: 'Opp Player',
+							position: 2,
+							teamSourceId: 'opp-team',
+							openDotaAccountId: 2000
+						}
+					]
+				},
+				{ db, openDota: failing, now: () => T0 }
+			);
+
+			const opponent = evidence.players[0];
+			expect(opponent?.league).toHaveLength(1);
+			expect(opponent?.pub).toEqual([]);
+			expect(opponent?.warnings.join(' ')).toContain('Recent pub history could not be loaded');
+		} finally {
+			await client.close();
+		}
+	});
+
+	it('validates ids, sides, positions, and account ids', () => {
+		expect(() =>
+			validateEvidenceRequest({
+				players: [{ playerId: 'p1', side: 'enemy', name: 'X' }]
+			})
+		).toThrow(/side/);
+		expect(() =>
+			validateEvidenceRequest({
+				players: [{ playerId: 'p1', side: 'us', name: 'X', position: 9 }]
+			})
+		).toThrow(/position/);
+		expect(() =>
+			validateEvidenceRequest({
+				players: [{ playerId: 'p1', side: 'us', name: 'X', openDotaAccountId: -1 }]
+			})
+		).toThrow(/openDotaAccountId/);
+	});
+});

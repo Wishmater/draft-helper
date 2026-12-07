@@ -16,6 +16,13 @@ import type {
 	WorkspacePlayer,
 	WorkspaceSide
 } from '../domain/workspace';
+import type { ReportEvidence } from './evidence';
+import {
+	buildDangerRecommendations,
+	buildPreferenceSupplements,
+	type DangerRecommendation,
+	type PreferenceSupplement
+} from './history';
 import {
 	resolveCounterRules,
 	resolvePickPreferences,
@@ -44,6 +51,10 @@ export interface ManualDangerBan {
 	position?: DraftPosition;
 	order: number;
 	note?: string;
+	/** `manual` entries come from the opponent scout editor. */
+	source: 'manual' | 'data';
+	/** Evidence attached to a matching manual ban or to a data-only ban. */
+	evidence?: DangerRecommendation;
 }
 
 export interface ManualProtectCounter extends ResolvedCounterRule {
@@ -65,21 +76,61 @@ export interface ManualReport {
 	overrides: CounterOverride[];
 }
 
-export function buildManualReport(workspace: Workspace): ManualReport {
-	const plannedPicks = buildSideReport(workspace, 'us');
-	const opponentScout = buildSideReport(workspace, 'opponent');
+export function buildManualReport(workspace: Workspace, evidence?: ReportEvidence): ManualReport {
+	const supplements = evidence ? buildPreferenceSupplements(evidence) : [];
+	const plannedPicks = buildSideReport(workspace, 'us', supplements);
+	const opponentScout = buildSideReport(workspace, 'opponent', supplements);
 
-	const dangerBans = opponentScout.flatMap(({ player, membership, heroes }) =>
-		heroes.map((hero) => ({
-			heroId: hero.heroId,
-			heroName: heroDisplayName(hero.heroId, hero.heroName),
-			playerId: player.id,
-			playerName: player.name,
-			position: membership.position,
-			order: hero.order,
-			note: hero.note
-		}))
+	const dangerRecommendations = evidence ? buildDangerRecommendations(evidence) : [];
+	const recommendationByPlayerHero = new Map<string, DangerRecommendation>();
+	for (const recommendation of dangerRecommendations) {
+		for (const player of recommendation.players) {
+			recommendationByPlayerHero.set(
+				dangerKey(player.playerId, recommendation.heroId),
+				recommendation
+			);
+		}
+	}
+
+	const manualDangerBans: ManualDangerBan[] = opponentScout.flatMap(
+		({ player, membership, heroes }) =>
+			heroes
+				.filter((hero) => hero.source === 'manual')
+				.map((hero) => {
+					const evidenceMatch = recommendationByPlayerHero.get(dangerKey(player.id, hero.heroId));
+					return {
+						heroId: hero.heroId,
+						heroName: heroDisplayName(hero.heroId, hero.heroName),
+						playerId: player.id,
+						playerName: player.name,
+						position: membership.position,
+						order: hero.order,
+						note: hero.note,
+						source: 'manual' as const,
+						...(evidenceMatch ? { evidence: evidenceMatch } : {})
+					};
+				})
 	);
+
+	const manualHeroIds = new Set(manualDangerBans.map((ban) => ban.heroId));
+	const dataDangerBans: ManualDangerBan[] = dangerRecommendations
+		.filter((recommendation) => !manualHeroIds.has(recommendation.heroId))
+		.map((recommendation, index) => {
+			const top = recommendation.players[0];
+			return {
+				heroId: recommendation.heroId,
+				heroName: heroDisplayName(recommendation.heroId, recommendation.heroName),
+				playerId: top?.playerId ?? `team:${evidence?.opponentTeamSourceId ?? 'opponent'}`,
+				playerName: top?.playerName ?? evidence?.opponentTeamName ?? 'Opponent team',
+				...(top?.position !== undefined ? { position: top.position } : {}),
+				order: manualDangerBans.length + index,
+				note: recommendation.explanation,
+				source: 'data' as const,
+				evidence: recommendation
+			};
+		});
+
+	const dangerBans = [...manualDangerBans, ...dataDangerBans];
 
 	const heroRanks = new Map<number, number>();
 	for (const pool of plannedPicks) {
@@ -129,26 +180,39 @@ export function buildManualReport(workspace: Workspace): ManualReport {
 	};
 }
 
-function buildSideReport(workspace: Workspace, side: WorkspaceSide): ManualReportPlayer[] {
+function buildSideReport(
+	workspace: Workspace,
+	side: WorkspaceSide,
+	supplements: readonly PreferenceSupplement[]
+): ManualReportPlayer[] {
 	return rosterForSide(workspace, side).map(({ player, membership }) =>
-		buildPlayerReport(workspace, player, membership)
+		buildPlayerReport(workspace, player, membership, supplements)
 	);
 }
 
 function buildPlayerReport(
 	workspace: Workspace,
 	player: WorkspacePlayer,
-	membership: TeamMembership
+	membership: TeamMembership,
+	supplements: readonly PreferenceSupplement[]
 ): ManualReportPlayer {
 	const preferences = workspace.preferences.filter(
 		(preference) =>
 			preference.playerId === player.id &&
 			(membership.position === undefined || preference.position === membership.position)
 	);
+	const poolSupplements =
+		membership.position === undefined
+			? []
+			: supplements.filter(
+					(supplement) =>
+						supplement.playerId === player.id && supplement.position === membership.position
+				);
 	const resolved = resolvePickPreferences(
 		membership.position === undefined
 			? []
-			: preferences.filter((preference) => preference.position === membership.position)
+			: preferences.filter((preference) => preference.position === membership.position),
+		poolSupplements
 	);
 
 	const heroes = resolved.map((entry, index) => {
@@ -173,4 +237,8 @@ function buildPlayerReport(
 		.map(({ preference }) => preference);
 
 	return { player, membership, heroes, excluded };
+}
+
+function dangerKey(playerId: string, heroId: number): string {
+	return `${playerId}\u0000${heroId}`;
 }

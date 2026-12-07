@@ -116,6 +116,20 @@ export interface LeagueTeamHistory {
 	matches: LeagueTeamMatchSummary[];
 }
 
+/** Team history with ordered draft actions for danger-score evidence. */
+export interface LeagueTeamDraftMatch extends LeagueTeamMatchSummary {
+	/** True when the opponent team is the current matchup opponent. */
+	headToHead: boolean;
+	actions: LeagueDraftAction[];
+}
+
+export interface LeagueTeamDraftHistory {
+	context: LeagueContextRef;
+	team: LeagueTeamRef;
+	sample: LeagueSample;
+	matches: LeagueTeamDraftMatch[];
+}
+
 export interface LeaguePlayerHeroHistory {
 	heroId: number;
 	games: number;

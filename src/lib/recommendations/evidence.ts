@@ -1,0 +1,92 @@
+/**
+ * Browser-safe evidence shapes shared by the server evidence collector and the
+ * pure recommendation engine.
+ *
+ * The server gathers durable league history and refetchable OpenDota pub
+ * history, then normalizes both into these records. Manual workspace data is
+ * deliberately absent: the report combines evidence with the stored manual
+ * rules, so a missing provider or database can never remove user work.
+ */
+
+import type { DraftPosition } from '../domain/workspace';
+
+export type EvidenceSide = 'us' | 'opponent';
+
+/**
+ * How the player's games relate to the membership being evaluated.
+ *
+ * - `current`: current competition and current team.
+ * - `same-team`: the current team in an earlier competition/season.
+ * - `earlier`: another team or competition in the player's league history.
+ * - `pub`: refetchable public matchmaking history.
+ */
+export type EvidenceTeamRelation = 'current' | 'same-team' | 'earlier' | 'pub';
+
+export interface EvidenceHeroSample {
+	heroId: number;
+	scope: 'league' | 'pub';
+	teamRelation: EvidenceTeamRelation;
+	games: number;
+	wins: number;
+	/** League games where the participant's position matched the membership. */
+	positionGames: number;
+	lastPlayedAt?: string;
+	teamName?: string;
+	contextName?: string;
+}
+
+export interface EvidencePlayer {
+	playerId: string;
+	side: EvidenceSide;
+	name: string;
+	position?: DraftPosition;
+	teamName?: string;
+	openDotaAccountId?: number;
+	league: EvidenceHeroSample[];
+	pub: EvidenceHeroSample[];
+	warnings: string[];
+}
+
+/** Opponent-team draft actions in the current competition, per hero. */
+export interface EvidenceTeamHero {
+	heroId: number;
+	/** Team games observed in the competition context. */
+	games: number;
+	picks: number;
+	bans: number;
+	headToHeadGames: number;
+	headToHeadPicks: number;
+	headToHeadBans: number;
+	lastPickAt?: string;
+	lastBanAt?: string;
+}
+
+export interface ReportEvidence {
+	contextSourceId?: string;
+	contextName?: string;
+	opponentTeamSourceId?: string;
+	opponentTeamName?: string;
+	team: EvidenceTeamHero[];
+	players: EvidencePlayer[];
+	fetchedAt: string;
+	/** True when at least one pub response was served from stale cache. */
+	stale: boolean;
+	warnings: string[];
+}
+
+export interface EvidenceRequestPlayer {
+	playerId: string;
+	side: EvidenceSide;
+	name: string;
+	position?: DraftPosition;
+	teamSourceId?: string;
+	openDotaAccountId?: number;
+}
+
+export interface EvidenceRequest {
+	contextSourceId?: string;
+	contextName?: string;
+	opponentTeamSourceId?: string;
+	opponentTeamName?: string;
+	players: EvidenceRequestPlayer[];
+}

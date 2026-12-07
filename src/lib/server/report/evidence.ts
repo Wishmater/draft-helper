@@ -1,0 +1,432 @@
+/**
+ * Server-side evidence collection for Task 07.
+ *
+ * The browser sends only ids already present in its workspace. This module
+ * reads durable league history for the supplied competition/team, loads each
+ * player's league history across teams, and then asks the existing OpenDota
+ * provider for recent pub history. Durable league ids are passed into the pub
+ * normalizer so a stored league game is never counted again as a pub game.
+ *
+ * Every provider/database failure becomes a warning and an empty slice for that
+ * player; the manual report is built independently and is never erased.
+ */
+
+import type {
+	LeaguePlayerHistory,
+	LeaguePlayerMatchSummary,
+	LeagueTeamDraftHistory
+} from '../../domain/league';
+import type { DraftPosition } from '../../domain/types';
+import type {
+	EvidenceHeroSample,
+	EvidencePlayer,
+	EvidenceRequest,
+	EvidenceRequestPlayer,
+	EvidenceTeamHero,
+	EvidenceTeamRelation,
+	ReportEvidence
+} from '../../recommendations/evidence';
+import type { PlayerHeroHistoryResult } from '../providers/opendota/history';
+import type { OpenDotaProvider } from '../providers/opendota/provider';
+import type { ProviderDatabase } from '../storage/db/cache-store';
+import {
+	getKnownLeagueMatchIds,
+	getPlayerLeagueHistory,
+	getTeamLeagueDraftHistory
+} from '../storage/db/league-queries';
+
+const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const MAX_PLAYERS = 20;
+
+export class EvidenceInputError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'EvidenceInputError';
+	}
+}
+
+export interface EvidenceBuildOptions {
+	db: ProviderDatabase;
+	openDota: OpenDotaProvider;
+	now?: () => Date;
+}
+
+export function validateEvidenceRequest(value: unknown): EvidenceRequest {
+	if (!isRecord(value)) {
+		throw new EvidenceInputError('Send a JSON object with report evidence ids.');
+	}
+
+	const contextSourceId = optionalId(value.contextSourceId, 'contextSourceId');
+	const opponentTeamSourceId = optionalId(value.opponentTeamSourceId, 'opponentTeamSourceId');
+	const contextName = optionalText(value.contextName, 'contextName');
+	const opponentTeamName = optionalText(value.opponentTeamName, 'opponentTeamName');
+
+	if (!Array.isArray(value.players)) {
+		throw new EvidenceInputError('The players field must be an array.');
+	}
+	if (value.players.length > MAX_PLAYERS) {
+		throw new EvidenceInputError(`At most ${MAX_PLAYERS} players can be requested at once.`);
+	}
+
+	const players: EvidenceRequestPlayer[] = [];
+	for (const raw of value.players) {
+		if (!isRecord(raw)) {
+			throw new EvidenceInputError('Each player must be an object.');
+		}
+
+		const playerId = optionalText(raw.playerId, 'playerId');
+		if (!playerId) {
+			throw new EvidenceInputError('Each player needs a playerId.');
+		}
+		if (raw.side !== 'us' && raw.side !== 'opponent') {
+			throw new EvidenceInputError('Each player side must be "us" or "opponent".');
+		}
+		const side = raw.side;
+		const name = optionalText(raw.name, 'name') ?? 'Player';
+		const teamSourceId = optionalId(raw.teamSourceId, 'teamSourceId');
+		const position = optionalPosition(raw.position);
+		const openDotaAccountId = optionalPositiveInteger(raw.openDotaAccountId);
+
+		players.push({
+			playerId,
+			side,
+			name,
+			...(position !== undefined ? { position } : {}),
+			...(teamSourceId ? { teamSourceId } : {}),
+			...(openDotaAccountId !== undefined ? { openDotaAccountId } : {})
+		});
+	}
+
+	return {
+		...(contextSourceId ? { contextSourceId } : {}),
+		...(contextName ? { contextName } : {}),
+		...(opponentTeamSourceId ? { opponentTeamSourceId } : {}),
+		...(opponentTeamName ? { opponentTeamName } : {}),
+		players
+	};
+}
+
+export async function buildReportEvidence(
+	input: EvidenceRequest,
+	options: EvidenceBuildOptions
+): Promise<ReportEvidence> {
+	const now = options.now?.() ?? new Date();
+	const warnings: string[] = [];
+	let stale = false;
+
+	let contextName = input.contextName;
+	let opponentTeamName = input.opponentTeamName;
+	let team: EvidenceTeamHero[] = [];
+
+	if (input.contextSourceId && input.opponentTeamSourceId) {
+		try {
+			const history = await getTeamLeagueDraftHistory(options.db, {
+				contextSourceId: input.contextSourceId,
+				teamSourceId: input.opponentTeamSourceId,
+				opponentTeamSourceId: input.opponentTeamSourceId
+			});
+			if (history) {
+				contextName ??= history.context.name;
+				opponentTeamName ??= history.team.name;
+				team = aggregateTeamActions(history);
+			} else {
+				warnings.push(
+					'No durable league draft history was found for the current opponent team and competition.'
+				);
+			}
+		} catch (error) {
+			warnings.push(
+				`Durable league team draft history could not be read (${describeError(error)}).`
+			);
+		}
+	} else {
+		warnings.push(
+			'No GGD2L competition/team ids are available, so current-team draft actions cannot be loaded.'
+		);
+	}
+
+	const leagueCache = new Map<number, LeaguePlayerHistory | Error>();
+	const knownCache = new Map<number, number[] | Error>();
+	const pubCache = new Map<number, PlayerHeroHistoryResult | Error>();
+
+	const players: EvidencePlayer[] = [];
+	for (const player of input.players) {
+		const result = await loadPlayerEvidence(player, {
+			input,
+			options,
+			leagueCache,
+			knownCache,
+			pubCache
+		});
+		if (result.stale) stale = true;
+		players.push(result.player);
+	}
+
+	return {
+		...(input.contextSourceId ? { contextSourceId: input.contextSourceId } : {}),
+		...(contextName ? { contextName } : {}),
+		...(input.opponentTeamSourceId ? { opponentTeamSourceId: input.opponentTeamSourceId } : {}),
+		...(opponentTeamName ? { opponentTeamName } : {}),
+		team,
+		players,
+		fetchedAt: now.toISOString(),
+		stale,
+		warnings
+	};
+}
+
+interface PlayerLoadContext {
+	input: EvidenceRequest;
+	options: EvidenceBuildOptions;
+	leagueCache: Map<number, LeaguePlayerHistory | Error>;
+	knownCache: Map<number, number[] | Error>;
+	pubCache: Map<number, PlayerHeroHistoryResult | Error>;
+}
+
+async function loadPlayerEvidence(
+	player: EvidenceRequestPlayer,
+	context: PlayerLoadContext
+): Promise<{ player: EvidencePlayer; stale: boolean }> {
+	const warnings: string[] = [];
+	const result: EvidencePlayer = {
+		playerId: player.playerId,
+		side: player.side,
+		name: player.name,
+		...(player.position !== undefined ? { position: player.position } : {}),
+		...(player.openDotaAccountId !== undefined
+			? { openDotaAccountId: player.openDotaAccountId }
+			: {}),
+		league: [],
+		pub: [],
+		warnings
+	};
+
+	if (player.openDotaAccountId === undefined) {
+		warnings.push('No OpenDota account id; only manual and team evidence are available.');
+		return { player: result, stale: false };
+	}
+
+	const accountId = player.openDotaAccountId;
+	const league = await cached(context.leagueCache, accountId, () =>
+		getPlayerLeagueHistory(context.options.db, { openDotaAccountId: accountId })
+	);
+	if (league instanceof Error) {
+		warnings.push(
+			`Player league history could not be read (${describeError(league)}); pub history was skipped to avoid double counting.`
+		);
+		return { player: result, stale: false };
+	}
+
+	result.league = aggregatePlayerLeague(league.matches, player, context.input.contextSourceId);
+	const teamName = latestTeamName(league.matches);
+	if (teamName) result.teamName = teamName;
+
+	const known = await cached(context.knownCache, accountId, () =>
+		getKnownLeagueMatchIds(context.options.db, accountId)
+	);
+	if (known instanceof Error) {
+		warnings.push(
+			`Known league match ids could not be read (${describeError(known)}); pub history was skipped to avoid double counting.`
+		);
+		return { player: result, stale: false };
+	}
+
+	const pub = await cached(context.pubCache, accountId, () =>
+		context.options.openDota.getPlayerHeroHistory(accountId, {
+			knownLeagueMatchIds: known
+		})
+	);
+	if (pub instanceof Error) {
+		warnings.push(
+			`Recent pub history could not be loaded (${describeError(pub)}); usable league evidence is still shown.`
+		);
+		return { player: result, stale: false };
+	}
+
+	result.pub = pub.pub.map((stat) => ({
+		heroId: stat.heroId,
+		scope: 'pub',
+		teamRelation: 'pub',
+		games: stat.games,
+		wins: stat.wins,
+		positionGames: 0,
+		...(stat.lastPlayedAt ? { lastPlayedAt: stat.lastPlayedAt } : {})
+	}));
+
+	if (pub.stale) {
+		const fetched = Date.parse(pub.fetchedAt);
+		const age = Number.isNaN(fetched) ? '' : ` from ${new Date(fetched).toISOString()}`;
+		warnings.push(`Pub history came from a stale cache row${age}.`);
+	}
+	if (pub.totals.skipped > 0) {
+		warnings.push(`OpenDota skipped ${pub.totals.skipped} malformed match row(s).`);
+	}
+	if (pub.pub.length === 0) {
+		warnings.push('No recent public pub games were available for this account.');
+	}
+
+	return { player: result, stale: pub.stale };
+}
+
+function aggregatePlayerLeague(
+	matches: readonly LeaguePlayerMatchSummary[],
+	player: EvidenceRequestPlayer,
+	contextSourceId: string | undefined
+): EvidenceHeroSample[] {
+	const grouped = new Map<string, EvidenceHeroSample>();
+
+	for (const match of matches) {
+		const relation = relationFor(match, player, contextSourceId);
+		const key = `${match.heroId}:${relation}`;
+		const existing = grouped.get(key) ?? {
+			heroId: match.heroId,
+			scope: 'league' as const,
+			teamRelation: relation,
+			games: 0,
+			wins: 0,
+			positionGames: 0,
+			...(match.team?.name ? { teamName: match.team.name } : {}),
+			...(match.context.name ? { contextName: match.context.name } : {})
+		};
+		existing.games += 1;
+		if (match.won) existing.wins += 1;
+		if (
+			player.position !== undefined &&
+			match.position !== undefined &&
+			match.position === player.position
+		) {
+			existing.positionGames += 1;
+		}
+		if (match.startTime && (!existing.lastPlayedAt || match.startTime > existing.lastPlayedAt)) {
+			existing.lastPlayedAt = match.startTime;
+		}
+		grouped.set(key, existing);
+	}
+
+	return [...grouped.values()].sort(
+		(a, b) =>
+			relationRank(a.teamRelation) - relationRank(b.teamRelation) ||
+			b.games - a.games ||
+			a.heroId - b.heroId
+	);
+}
+
+function relationFor(
+	match: LeaguePlayerMatchSummary,
+	player: EvidenceRequestPlayer,
+	contextSourceId: string | undefined
+): EvidenceTeamRelation {
+	if (player.teamSourceId && match.team?.sourceId === player.teamSourceId) {
+		return contextSourceId && match.context.sourceId === contextSourceId ? 'current' : 'same-team';
+	}
+	return 'earlier';
+}
+
+function relationRank(relation: EvidenceTeamRelation): number {
+	return relation === 'current' ? 0 : relation === 'same-team' ? 1 : relation === 'earlier' ? 2 : 3;
+}
+
+function aggregateTeamActions(history: LeagueTeamDraftHistory): EvidenceTeamHero[] {
+	const teamId = history.team.id;
+	const games = history.matches.length;
+	const headToHeadGames = history.matches.filter((match) => match.headToHead).length;
+	const grouped = new Map<number, EvidenceTeamHero>();
+
+	for (const match of history.matches) {
+		const relevant = match.actions.filter((action) =>
+			action.team?.id !== undefined ? action.team.id === teamId : action.side === match.side
+		);
+		for (const action of relevant) {
+			const entry = grouped.get(action.heroId) ?? {
+				heroId: action.heroId,
+				games,
+				picks: 0,
+				bans: 0,
+				headToHeadGames,
+				headToHeadPicks: 0,
+				headToHeadBans: 0
+			};
+			if (action.isPick) {
+				entry.picks += 1;
+				if (match.startTime && (!entry.lastPickAt || match.startTime > entry.lastPickAt)) {
+					entry.lastPickAt = match.startTime;
+				}
+				if (match.headToHead) entry.headToHeadPicks += 1;
+			} else {
+				entry.bans += 1;
+				if (match.startTime && (!entry.lastBanAt || match.startTime > entry.lastBanAt)) {
+					entry.lastBanAt = match.startTime;
+				}
+				if (match.headToHead) entry.headToHeadBans += 1;
+			}
+			grouped.set(action.heroId, entry);
+		}
+	}
+
+	return [...grouped.values()].sort((a, b) => a.heroId - b.heroId);
+}
+
+function latestTeamName(matches: readonly LeaguePlayerMatchSummary[]): string | undefined {
+	return matches.find((match) => match.team?.name)?.team?.name;
+}
+
+async function cached<T>(
+	cache: Map<number, T | Error>,
+	key: number,
+	load: () => Promise<T>
+): Promise<T | Error> {
+	const existing = cache.get(key);
+	if (existing) return existing;
+
+	try {
+		const value = await load();
+		cache.set(key, value);
+		return value;
+	} catch (error) {
+		const wrapped = error instanceof Error ? error : new Error(String(error));
+		cache.set(key, wrapped);
+		return wrapped;
+	}
+}
+
+function optionalId(value: unknown, field: string): string | undefined {
+	if (value === undefined || value === null || value === '') return undefined;
+	if (typeof value !== 'string' || !ID_PATTERN.test(value.trim())) {
+		throw new EvidenceInputError(`${field} must be a short provider id.`);
+	}
+	return value.trim();
+}
+
+function optionalText(value: unknown, field: string): string | undefined {
+	if (value === undefined || value === null || value === '') return undefined;
+	if (typeof value !== 'string' || value.trim().length > 120) {
+		throw new EvidenceInputError(`${field} must be a short text value.`);
+	}
+	return value.trim();
+}
+
+function optionalPosition(value: unknown): DraftPosition | undefined {
+	if (value === undefined || value === null) return undefined;
+	return value === 1 || value === 2 || value === 3 || value === 4 || value === 5
+		? value
+		: (() => {
+				throw new EvidenceInputError('position must be an integer from 1 to 5.');
+			})();
+}
+
+function optionalPositiveInteger(value: unknown): number | undefined {
+	if (value === undefined || value === null) return undefined;
+	if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+		throw new EvidenceInputError('openDotaAccountId must be a positive integer.');
+	}
+	return value;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function describeError(error: unknown): string {
+	if (error instanceof Error && error.message) return error.message;
+	return String(error);
+}

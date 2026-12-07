@@ -6,13 +6,14 @@ architecture plan lives in [plan.md](https://github.com/Wishmater/draft-helper/b
 ## Status
 
 Foundation, GGD2L parser spike, the complete manual report workflow, the shared
-provider cache, the Task 06A one-ID GGD2L roster import, and Task 06B durable
-league history. This build contains the SvelteKit application shell, the Tailwind
-design tokens, normalized domain types, a tested HTML parser for public GGD2L
-player, team, and match pages, a versioned local workspace schema, a typed
-OpenDota client with validation/timeouts/rate-limit handling, and a PostgreSQL +
-Drizzle store for both refetchable provider pages and durable league records.
-Local development uses persistent PGlite; Vercel uses Neon.
+provider cache, the Task 06A one-ID GGD2L roster import, Task 06B durable league
+history, and Task 07 evidence-assisted preferences and danger bans. This build
+contains the SvelteKit application shell, the Tailwind design tokens, normalized
+domain types, a tested HTML parser for public GGD2L player, team, and match pages,
+a versioned local workspace schema, a typed OpenDota client with
+validation/timeouts/rate-limit handling, and a PostgreSQL + Drizzle store for
+both refetchable provider pages and durable league records. Local development
+uses persistent PGlite; Vercel uses Neon.
 
 The home page remains a no-login workspace. It stores global player identities,
 competition contexts, team-specific memberships and positions, ordered per-player
@@ -20,8 +21,9 @@ and per-position hero pools, exclusions, opponent scouting, danger bans, manual
 protect bans, overrides, notes, and browser-local persistence. One explicit GGD2L
 import fills both current rosters and source IDs. A narrow server-side sync can
 then store complete league games, participants, results, and ordered pick/ban
-actions in PGlite/Neon. Inferred scoring, accounts, and live drafting remain out
-of scope.
+actions in PGlite/Neon. An explicit evidence refresh then adds history-based
+preference supplements and ranked danger bans without changing manual order.
+Protect-matchup scoring, accounts, and live drafting remain out of scope.
 
 ## Development
 
@@ -140,6 +142,38 @@ Narrow query helpers in
 - one full match's participants, ordered actions, and complete/incomplete flag;
 - known league match ids to pass to the pub-history normalizer so a league game
   is not counted twice.
+
+## Evidence-assisted recommendations
+
+Task 07 adds a pure recommendation layer on top of the manual workspace:
+
+- `POST /api/report/evidence` accepts only ids already present in the browser
+  workspace: a GGD2L context/team plus player ids, positions, OpenDota account
+  ids, and team source ids. It never accepts arbitrary URLs and never writes
+  workspace data.
+- The server reads durable current-team draft actions and each player's league
+  history, then asks the existing OpenDota provider for recent pub history.
+  `getKnownLeagueMatchIds` is passed into the pub normalizer, so a stored league
+  game cannot be counted again as a pub game.
+- Data priority after manual rules is current competition/current team and
+  head-to-heads, recent same-team history, the player's earlier league teams,
+  then recent pub history.
+- Preference supplements are keyed by global player and position, appear only
+  below the manual pool, respect exclusions, and can be promoted into the manual
+  plan with one click. They never reorder, replace, or duplicate manual choices
+  across teams.
+- Danger scoring blends current-team pick/ban attention with shrunk player
+  hero results, recency, role evidence, and team coverage. Win rates use a
+  Bayesian prior of five games at 50%, every action/comfort sample is damped by
+  sample size, and scores are explicitly ranking heuristics rather than
+  predicted win probabilities.
+- Manual scouted danger bans stay first. Data-derived bans follow with separate
+  league/pub games, wins, recency, confidence, player/team explanations, and
+  low-sample or role warnings. A hero already manually scouted is not duplicated
+  as a data ban.
+- If the database or OpenDota fails, the route returns a warning/error and the
+  manual report remains usable. The provider still serves stale cached pub
+  history with its original timestamp when upstream is unavailable.
 
 ## Database setup and migrations
 

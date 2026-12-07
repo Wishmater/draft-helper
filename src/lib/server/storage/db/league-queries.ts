@@ -20,6 +20,8 @@ import type {
 	LeaguePlayerMatchSummary,
 	LeagueSample,
 	LeagueSeriesRef,
+	LeagueTeamDraftHistory,
+	LeagueTeamDraftMatch,
 	LeagueTeamHistory,
 	LeagueTeamMatchSummary,
 	LeagueTeamRef
@@ -123,6 +125,40 @@ export async function getTeamLeagueHistory(
 		team: toKnownTeamRef(team),
 		sample: sampleFrom(summary),
 		matches: summary.slice(0, normalizeLimit(query.limit))
+	};
+}
+
+/**
+ * Current-team history plus ordered draft actions.
+ *
+ * `headToHead` marks matches against the supplied opponent team identity so
+ * Task 07 can weight previous head-to-head actions above other same-context
+ * samples without loading every match in the database.
+ */
+export async function getTeamLeagueDraftHistory(
+	db: ProviderDatabase,
+	query: TeamHistoryQuery & { opponentTeamSourceId?: string }
+): Promise<LeagueTeamDraftHistory | null> {
+	const history = await getTeamLeagueHistory(db, query);
+	if (!history) return null;
+
+	const actions = await loadActions(
+		db,
+		history.matches.map((match) => match.id)
+	);
+
+	return {
+		...history,
+		matches: history.matches.map((match) => {
+			const headToHead =
+				query.opponentTeamSourceId !== undefined &&
+				match.opponent?.sourceId === query.opponentTeamSourceId;
+			return {
+				...match,
+				headToHead,
+				actions: actions.get(match.id) ?? []
+			} satisfies LeagueTeamDraftMatch;
+		})
 	};
 }
 

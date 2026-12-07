@@ -1,9 +1,42 @@
 import { describe, expect, it } from 'vitest';
+import type { EvidenceHeroSample, ReportEvidence } from './evidence';
 import type { Workspace } from '../domain/workspace';
 import { createEmptyWorkspace } from '../storage/local/workspace';
 import { buildManualReport } from './report';
 
 const NOW = '2026-12-06T12:00:00.000Z';
+
+function leagueSample(
+	heroId: number,
+	games: number,
+	wins: number,
+	teamRelation: EvidenceHeroSample['teamRelation'] = 'current'
+): EvidenceHeroSample {
+	return {
+		heroId,
+		scope: 'league',
+		teamRelation,
+		games,
+		wins,
+		positionGames: games,
+		lastPlayedAt: '2026-12-05T12:00:00.000Z'
+	};
+}
+
+function evidence(overrides: Partial<ReportEvidence> = {}): ReportEvidence {
+	return {
+		contextSourceId: 'season-a',
+		contextName: 'Season A',
+		opponentTeamSourceId: 'opp-team',
+		opponentTeamName: 'Opponent Team',
+		team: [],
+		players: [],
+		fetchedAt: NOW,
+		stale: false,
+		warnings: [],
+		...overrides
+	};
+}
 
 function workspace(): Workspace {
 	return {
@@ -214,5 +247,111 @@ describe('buildManualReport', () => {
 		expect(report.dangerBans).toEqual([]);
 		expect(report.protectGroups).toEqual([]);
 		expect(report.overrides).toEqual([]);
+	});
+});
+
+describe('buildManualReport with history evidence', () => {
+	it('keeps manual preferences first and only appends non-excluded supplements below them', () => {
+		const report = buildManualReport(
+			workspace(),
+			evidence({
+				players: [
+					{
+						playerId: 'us-1',
+						side: 'us',
+						name: 'Alpha',
+						position: 1,
+						league: [leagueSample(11, 10, 8), leagueSample(99, 5, 4), leagueSample(12, 5, 4)],
+						pub: [],
+						warnings: []
+					}
+				]
+			})
+		);
+
+		const alpha = report.plannedPicks.find((pool) => pool.player.id === 'us-1');
+		expect(alpha?.heroes.map((hero) => hero.heroId)).toEqual([11, 10, 99]);
+		expect(alpha?.heroes.map((hero) => hero.source)).toEqual(['manual', 'manual', 'league']);
+	});
+
+	it('attaches evidence to matching manual danger bans and appends data-only threats after them', () => {
+		const report = buildManualReport(
+			workspace(),
+			evidence({
+				players: [
+					{
+						playerId: 'opp-1',
+						side: 'opponent',
+						name: 'Charlie',
+						position: 1,
+						league: [leagueSample(30, 6, 5), leagueSample(99, 5, 4)],
+						pub: [],
+						warnings: []
+					}
+				]
+			})
+		);
+
+		expect(report.dangerBans.map((ban) => ban.heroId)).toEqual([31, 30, 32, 99]);
+		expect(report.dangerBans.map((ban) => ban.source)).toEqual([
+			'manual',
+			'manual',
+			'manual',
+			'data'
+		]);
+		expect(report.dangerBans[1]?.evidence?.heroId).toBe(30);
+		expect(report.dangerBans[3]?.evidence?.players[0]?.playerId).toBe('opp-1');
+	});
+
+	it('keeps one global player+position pool shared across team memberships', () => {
+		const base = workspace();
+		const second: Workspace = {
+			...base,
+			contexts: [...base.contexts, { id: 'context-b', source: 'manual', name: 'Season B' }],
+			teams: [...base.teams, { id: 'team-us-b', name: 'Our Team B' }],
+			matchups: [
+				...base.matchups,
+				{
+					id: 'matchup-b',
+					contextId: 'context-b',
+					ourTeamId: 'team-us-b',
+					opponentTeamId: 'team-opp',
+					nextSeries: { label: 'Week 1' }
+				}
+			],
+			memberships: [
+				...base.memberships,
+				{
+					id: 'member-us-1-b',
+					playerId: 'us-1',
+					teamId: 'team-us-b',
+					contextId: 'context-b',
+					position: 1,
+					source: 'manual'
+				}
+			]
+		};
+		const history = evidence({
+			players: [
+				{
+					playerId: 'us-1',
+					side: 'us',
+					name: 'Alpha',
+					position: 1,
+					league: [leagueSample(99, 5, 4)],
+					pub: [],
+					warnings: []
+				}
+			]
+		});
+
+		const reportA = buildManualReport({ ...second, activeMatchupId: 'matchup-manual' }, history);
+		const reportB = buildManualReport({ ...second, activeMatchupId: 'matchup-b' }, history);
+		const poolA = reportA.plannedPicks.find((pool) => pool.player.id === 'us-1');
+		const poolB = reportB.plannedPicks.find((pool) => pool.player.id === 'us-1');
+
+		expect(poolA?.heroes.map((hero) => hero.heroId)).toEqual([11, 10, 99]);
+		expect(poolB?.heroes.map((hero) => hero.heroId)).toEqual([11, 10, 99]);
+		expect(poolB?.heroes.map((hero) => hero.source)).toEqual(['manual', 'manual', 'league']);
 	});
 });

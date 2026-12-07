@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { ManualReportPlayer } from '../recommendations/report';
+	import type { ManualReportHero, ManualReportPlayer } from '../recommendations/report';
 	import { findHero, heroDisplayName } from '../domain/heroes';
 	import type { RecommendationSource } from '../domain/workspace';
 	import { positionLabel } from '../domain/positions';
@@ -50,6 +50,14 @@
 			name: hero?.name
 		});
 		heroId = '';
+	}
+
+	function addSupplement(hero: ManualReportHero): void {
+		if (pool.membership.position === undefined) return;
+		store.addPreference(pool.player.id, pool.membership.position, {
+			id: hero.heroId,
+			name: hero.heroName
+		});
 	}
 
 	const modeLabel = $derived(mode === 'plan' ? 'Manual plan' : 'Manual scout');
@@ -109,57 +117,76 @@
 							</span>
 							<span class={badgeManualClass}>{sourceLabel(hero.source)}</span>
 
-							<div class="flex items-center gap-1">
+							{#if hero.source === 'manual'}
+								<div class="flex items-center gap-1">
+									<button
+										type="button"
+										class={iconButtonClass}
+										disabled={index === 0}
+										aria-label={`Move ${hero.heroName} up for ${pool.player.name}`}
+										onclick={() => store.movePreference(hero.preferenceId, 'up')}
+									>
+										<span aria-hidden="true">↑</span>
+									</button>
+									<button
+										type="button"
+										class={iconButtonClass}
+										disabled={index === pool.heroes.length - 1}
+										aria-label={`Move ${hero.heroName} down for ${pool.player.name}`}
+										onclick={() => store.movePreference(hero.preferenceId, 'down')}
+									>
+										<span aria-hidden="true">↓</span>
+									</button>
+									<button
+										type="button"
+										class={iconButtonClass}
+										aria-label={`Exclude ${hero.heroName} for ${pool.player.name}`}
+										title="Exclude from the report"
+										onclick={() => store.setPreferenceExcluded(hero.preferenceId, true)}
+									>
+										<span aria-hidden="true">⊘</span>
+									</button>
+									<button
+										type="button"
+										class={iconButtonClass}
+										aria-label={`Remove ${hero.heroName} from ${pool.player.name}`}
+										onclick={() => store.removePreference(hero.preferenceId)}
+									>
+										<span aria-hidden="true">×</span>
+									</button>
+								</div>
+							{:else}
 								<button
 									type="button"
-									class={iconButtonClass}
-									disabled={index === 0}
-									aria-label={`Move ${hero.heroName} up for ${pool.player.name}`}
-									onclick={() => store.movePreference(hero.preferenceId, 'up')}
+									class={`${buttonSecondaryClass} min-h-7 px-2 py-0.5 text-[0.68rem]`}
+									onclick={() => addSupplement(hero)}
 								>
-									<span aria-hidden="true">↑</span>
+									{mode === 'plan' ? 'Add to plan' : 'Add to scout'}
 								</button>
-								<button
-									type="button"
-									class={iconButtonClass}
-									disabled={index === pool.heroes.length - 1}
-									aria-label={`Move ${hero.heroName} down for ${pool.player.name}`}
-									onclick={() => store.movePreference(hero.preferenceId, 'down')}
-								>
-									<span aria-hidden="true">↓</span>
-								</button>
-								<button
-									type="button"
-									class={iconButtonClass}
-									aria-label={`Exclude ${hero.heroName} for ${pool.player.name}`}
-									title="Exclude from the report"
-									onclick={() => store.setPreferenceExcluded(hero.preferenceId, true)}
-								>
-									<span aria-hidden="true">⊘</span>
-								</button>
-								<button
-									type="button"
-									class={iconButtonClass}
-									aria-label={`Remove ${hero.heroName} from ${pool.player.name}`}
-									onclick={() => store.removePreference(hero.preferenceId)}
-								>
-									<span aria-hidden="true">×</span>
-								</button>
-							</div>
+							{/if}
 						</div>
 
-						<label class="mt-1.5 block">
-							<span class="sr-only">
-								Note for {hero.heroName} on {pool.player.name}
-							</span>
-							<input
-								class={`${inputClass} min-h-8 py-1 text-xs`}
-								value={hero.note ?? ''}
-								placeholder="Note (optional)"
-								oninput={(event) =>
-									store.updatePreferenceNote(hero.preferenceId, event.currentTarget.value)}
-							/>
-						</label>
+						{#if hero.source === 'manual'}
+							<label class="mt-1.5 block">
+								<span class="sr-only">
+									Note for {hero.heroName} on {pool.player.name}
+								</span>
+								<input
+									class={`${inputClass} min-h-8 py-1 text-xs`}
+									value={hero.note ?? ''}
+									placeholder="Note (optional)"
+									oninput={(event) =>
+										store.updatePreferenceNote(hero.preferenceId, event.currentTarget.value)}
+								/>
+							</label>
+						{:else}
+							<p class="mt-1.5 text-[0.68rem] leading-relaxed text-muted">
+								{hero.note}
+								<span class="block text-muted/80">
+									Data candidate below the manual plan. Add it to make it authoritative.
+								</span>
+							</p>
+						{/if}
 					</li>
 				{/each}
 			</ol>

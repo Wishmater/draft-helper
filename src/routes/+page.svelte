@@ -1,10 +1,13 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { appDescription, appName, planUrl } from '#lib';
-	import { positionLabel } from '../lib/domain/positions';
+	import type { DraftPosition } from '../lib/domain/workspace';
+	import type { EvidenceRequest, ReportEvidence } from '../lib/recommendations/evidence';
 	import { buildManualReport } from '../lib/recommendations/report';
 	import { WorkspaceStore } from '../lib/state/workspace.svelte';
+	import { activeMatchup, rosterForSide, teamById } from '../lib/workspace/view';
 	import CounterEditor from '../lib/components/CounterEditor.svelte';
+	import DangerBanRow from '../lib/components/DangerBanRow.svelte';
 	import Ggd2lImport from '../lib/components/Ggd2lImport.svelte';
 	import PlayerPoolEditor from '../lib/components/PlayerPoolEditor.svelte';
 	import RosterEditor from '../lib/components/RosterEditor.svelte';
@@ -25,7 +28,12 @@
 	const store = new WorkspaceStore();
 	onMount(() => store.initialize());
 
-	const report = $derived(buildManualReport(store.workspace));
+	let evidence = $state<ReportEvidence>();
+	let evidenceState = $state<'idle' | 'loading' | 'ready' | 'error'>('idle');
+	let evidenceError = $state('');
+	let lastRequestedKey = '';
+
+	const report = $derived(buildManualReport(store.workspace, evidence));
 	const plannedHeroCount = $derived(
 		report.plannedPicks.reduce((total, pool) => total + pool.heroes.length, 0)
 	);
@@ -35,11 +43,106 @@
 	const protectEnemyIds = $derived(
 		report.protectGroups.flatMap((group) => group.counters.map((counter) => counter.enemyHeroId))
 	);
+	const dangerManualCount = $derived(
+		report.dangerBans.filter((ban) => ban.source === 'manual').length
+	);
+	const dangerDataCount = $derived(report.dangerBans.filter((ban) => ban.source === 'data').length);
 	const ourTeamName = $derived(store.ourTeam?.name || 'Our team');
 	const opponentTeamName = $derived(store.opponentTeam?.name || 'Opponent');
 	const activeSeries = $derived(store.activeMatchup?.nextSeries);
 	const contextLabel = $derived(store.activeContext?.name || 'Manual');
 	const updatedLabel = $derived(formatTimestamp(store.workspace.updatedAt));
+
+	$effect(() => {
+		if (!store.ready) return;
+
+		const request = buildEvidenceRequest();
+		if (!request) {
+			if (evidence) {
+				evidence = undefined;
+				evidenceState = 'idle';
+				evidenceError = '';
+			}
+			lastRequestedKey = '';
+			return;
+		}
+
+		const key = JSON.stringify(request);
+		if (key === lastRequestedKey) return;
+		lastRequestedKey = key;
+		void refreshEvidence(request);
+	});
+
+	function buildEvidenceRequest(): EvidenceRequest | undefined {
+		const matchup = activeMatchup(store.workspace);
+		const context = store.activeContext;
+		const opponent = store.opponentTeam;
+		if (!matchup || !context?.sourceId || !opponent?.sourceId) return undefined;
+
+		const entries: Array<{
+			playerId: string;
+			side: 'us' | 'opponent';
+			name: string;
+			position?: DraftPosition;
+			teamSourceId?: string;
+			openDotaAccountId: number;
+		}> = [];
+
+		for (const side of ['us', 'opponent'] as const) {
+			for (const { player, membership } of rosterForSide(store.workspace, side)) {
+				if (!player.openDotaAccountId) continue;
+				const teamSourceId = teamById(store.workspace, membership.teamId)?.sourceId;
+				entries.push({
+					playerId: player.id,
+					side,
+					name: player.name,
+					...(membership.position !== undefined ? { position: membership.position } : {}),
+					...(teamSourceId ? { teamSourceId } : {}),
+					openDotaAccountId: player.openDotaAccountId
+				});
+			}
+		}
+
+		if (entries.length === 0) return undefined;
+
+		return {
+			contextSourceId: context.sourceId,
+			...(context.name ? { contextName: context.name } : {}),
+			opponentTeamSourceId: opponent.sourceId,
+			...(opponent.name ? { opponentTeamName: opponent.name } : {}),
+			players: entries
+		};
+	}
+
+	async function refreshEvidence(request = buildEvidenceRequest()): Promise<void> {
+		if (!request) return;
+		lastRequestedKey = JSON.stringify(request);
+		evidenceState = 'loading';
+		evidenceError = '';
+
+		try {
+			const response = await fetch('/api/report/evidence', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify(request)
+			});
+			const payload: unknown = await response.json();
+			if (!response.ok) {
+				const message =
+					typeof payload === 'object' && payload !== null && 'error' in payload
+						? String(payload.error)
+						: 'League and pub evidence could not be loaded.';
+				throw new Error(message);
+			}
+
+			evidence = payload as ReportEvidence;
+			evidenceState = 'ready';
+		} catch (caught) {
+			evidenceError =
+				caught instanceof Error ? caught.message : 'League and pub evidence could not be loaded.';
+			evidenceState = 'error';
+		}
+	}
 
 	function formatTimestamp(value: string): string {
 		const date = new Date(value);
@@ -303,6 +406,67 @@
 					</dl>
 				</div>
 			</div>
+
+			<div class={`${cardClass} mt-3 p-3`} aria-labelledby="evidence-heading">
+				<div class="flex flex-wrap items-center gap-2">
+					<div class="min-w-0 flex-1">
+						<h3 id="evidence-heading" class="font-display text-sm tracking-wide text-ink uppercase">
+							League &amp; pub evidence
+						</h3>
+						<p class="mt-0.5 text-xs leading-relaxed text-muted">
+							Evidence only fills gaps below manual rules. Missing or private history never removes
+							the manual report.
+						</p>
+					</div>
+					{#if evidenceState === 'loading'}
+						<span class={badgeGoldClass} role="status">Loading evidence…</span>
+					{:else if evidenceState === 'ready'}
+						<span class={badgeSuccessClass}>Evidence loaded</span>
+					{:else if evidenceState === 'error'}
+						<span class={badgeDangerClass}>Evidence unavailable</span>
+					{:else}
+						<span class={badgeManualClass}>Manual only</span>
+					{/if}
+					<button
+						type="button"
+						class={buttonSecondaryClass}
+						disabled={evidenceState === 'loading'}
+						onclick={() => void refreshEvidence()}
+					>
+						Refresh evidence
+					</button>
+				</div>
+
+				{#if evidenceState === 'error'}
+					<p
+						class="mt-2 rounded border border-danger/30 bg-danger/5 p-2 text-xs text-danger"
+						role="alert"
+					>
+						{evidenceError}
+						<span class="block text-muted">
+							The manual report is unchanged{evidence
+								? '; the last loaded evidence is still shown.'
+								: '.'}
+						</span>
+					</p>
+				{:else if evidence}
+					<div class="mt-2 flex flex-wrap gap-1.5 text-[0.68rem]">
+						<span class={badgeManualClass}>Fetched {formatTimestamp(evidence.fetchedAt)}</span>
+						{#if evidence.stale}
+							<span class={badgeGoldClass}>Stale pub cache</span>
+						{/if}
+						<span class={badgeManualClass}>{evidence.players.length} player(s)</span>
+						<span class={badgeManualClass}>{evidence.team.length} team hero(s)</span>
+					</div>
+					{#if evidence.warnings.length > 0}
+						<ul class="mt-2 space-y-1 text-xs leading-relaxed text-gold">
+							{#each evidence.warnings as warning (warning)}
+								<li>{warning}</li>
+							{/each}
+						</ul>
+					{/if}
+				{/if}
+			</div>
 		</section>
 
 		<section id="planned-picks" class="mt-8 scroll-mt-24" aria-labelledby="planned-heading">
@@ -348,11 +512,11 @@
 					</p>
 					<h2 id="scout-heading" class={`mt-1 ${sectionHeadingClass}`}>Their likely picks</h2>
 					<p class="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
-						These ordered lists feed the danger bans. No league or pub figures are shown because
-						manual mode does not import history.
+						Manual scout entries stay first. When league/pub evidence is loaded, labelled history
+						candidates appear below each manual pool for the same player and position.
 					</p>
 				</div>
-				<span class={badgeManualClass}>Manual scout only</span>
+				<span class={badgeManualClass}>Manual scout first</span>
 			</div>
 
 			{#if report.opponentScout.length === 0}
@@ -383,44 +547,29 @@
 					</p>
 					<h2 id="danger-heading" class={`mt-1 ${sectionHeadingClass}`}>Threats to ban first</h2>
 					<p class="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
-						Built from the opponent scout in player and pick order. Manual scouting is the only
-						evidence in this build, so nothing here is a predicted win rate.
+						Manual scouting stays first. Loaded league/pub evidence adds ranked threats below it,
+						with player/team explanations and league/pub figures kept separate. Scores are ranking
+						heuristics, not predicted win rates.
 					</p>
 				</div>
-				<span class={badgeDangerClass}>{report.dangerBans.length} manual threats</span>
+				<div class="flex flex-wrap gap-1.5">
+					<span class={badgeManualClass}>{dangerManualCount} manual</span>
+					<span class={badgeDangerClass}>{dangerDataCount} data-derived</span>
+				</div>
 			</div>
 
 			{#if report.dangerBans.length === 0}
 				<div class={`${cardClass} mt-3 border-dashed p-5 text-center`}>
 					<p class="text-sm text-muted">
-						Add opponent heroes in the scout above to build the danger-ban list.
+						Add opponent heroes in the scout above, or load league/pub evidence, to build the
+						danger-ban list.
 					</p>
 					<a class={`${buttonSecondaryClass} mt-3`} href="#opponent-scout">Go to opponent scout</a>
 				</div>
 			{:else}
 				<ol class={`${cardClass} mt-3 divide-y divide-line-subtle`}>
-					{#each report.dangerBans as ban, index (ban.playerId + '-' + ban.heroId)}
-						<li class="flex flex-wrap items-center gap-3 p-3">
-							<span
-								class="grid size-7 shrink-0 place-items-center rounded-full bg-danger/15 font-display text-xs text-danger"
-								aria-hidden="true"
-							>
-								{index + 1}
-							</span>
-							<div class="min-w-0 flex-1">
-								<p class="text-sm font-medium break-words text-ink">{ban.heroName}</p>
-								<p class="text-xs text-muted">
-									{ban.playerName} · {positionLabel(ban.position)}
-								</p>
-								{#if ban.note}
-									<p class="mt-0.5 text-xs text-muted">{ban.note}</p>
-								{/if}
-							</div>
-							<span class={badgeManualClass}>Manual scout</span>
-							{#if protectEnemyIds.includes(ban.heroId)}
-								<span class={badgeGoldClass}>Also protect ban</span>
-							{/if}
-						</li>
+					{#each report.dangerBans as ban, index (`${ban.source}-${ban.playerId}-${ban.heroId}`)}
+						<DangerBanRow {ban} {index} alsoProtect={protectEnemyIds.includes(ban.heroId)} />
 					{/each}
 				</ol>
 			{/if}
@@ -453,10 +602,12 @@
 						About this build
 					</h2>
 					<p class="mt-1 text-xs leading-relaxed text-muted">
-						Task 06A adds non-destructive GGD2L roster import on top of the manual workflow. Players
-						are global identities, positions belong to team memberships, and manual per-position
-						hero pools, counters, overrides, and notes always win. Durable league match history,
-						inferred scoring, accounts, and live drafting are not part of this build.
+						Task 07 adds evidence-assisted preference supplements and opponent danger scoring.
+						Players are global identities, positions belong to team memberships, and manual
+						per-position hero pools, counters, overrides, and notes always win. Current-team league
+						actions outrank older league and pub samples; wins are supporting evidence, not proof
+						that a draft caused a result. Protect-matchup scoring, accounts, and live drafting are
+						not part of this build.
 					</p>
 				</div>
 				<a
