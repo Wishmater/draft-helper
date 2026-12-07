@@ -296,9 +296,10 @@ async function syncSeries(args: SyncSeriesArguments): Promise<LeagueSyncSeriesRe
 
 		const sourceId = String(game.openDotaMatchId);
 		const existing = await repository.findMatch(args.contextId, 'opendota', sourceId);
-		if (existing && !args.forceMatches) {
+		if (existing && existing.childrenComplete && !args.forceMatches) {
 			const actions = await repository.countDraftActions(existing.id);
-			if (actions > 0) {
+			const players = await repository.countMatchPlayers(existing.id);
+			if (actions > 0 && players > 0) {
 				result.skippedMatches.push(sourceId);
 				requests.openDota.skipped += 1;
 				continue;
@@ -418,6 +419,7 @@ function mapGameSides(
 	details: OpenDotaMatchDetails
 ): GameSides {
 	const warnings: string[] = [];
+	const label = game.label ?? 'Game';
 	const headerTeams = match.teams
 		.map((team) => teamsBySourceId.get(team.id))
 		.filter((team): team is LeagueTeamRow => Boolean(team));
@@ -425,37 +427,91 @@ function mapGameSides(
 	let dire = game.direTeamId ? teamsBySourceId.get(game.direTeamId) : undefined;
 	const explicitBoth = Boolean(radiant && dire);
 
-	const radiantByName = findTeamByName(teamsBySourceId, details.radiantName);
-	const direByName = findTeamByName(teamsBySourceId, details.direName);
-	if (!radiant && radiantByName) radiant = radiantByName;
-	if (!dire && direByName) dire = direByName;
+	const namedRadiant = findTeamByName(teamsBySourceId, details.radiantName);
+	const namedDire = findTeamByName(teamsBySourceId, details.direName);
+	let corrected = false;
+	let completed = false;
 
-	// GGD2L renders only one expanded game card in a static page; the other
-	// card's second team is a client-rendered template. OpenDota still names
-	// both sides, and the series header still lists both teams, so match the
-	// available name and assign the remaining header team to the other side.
-	if (!radiant && dire) {
-		radiant = headerTeams.find((team) => team.id !== dire?.id);
-	}
-	if (!dire && radiant) {
-		dire = headerTeams.find((team) => team.id !== radiant?.id);
-	}
-
-	if (!radiant && !dire && headerTeams.length >= 2) {
-		radiant = headerTeams[0];
-		dire = headerTeams[1];
-	}
-
-	if (radiant && dire && !explicitBoth) {
+	if (namedRadiant && namedDire && namedRadiant.id === namedDire.id) {
 		warnings.push(
-			`${game.label ?? 'Game'} side mapping was completed from the series header because GGD2L did not expose both game sides.`
+			`${label} OpenDota team names conflict for Radiant and Dire; team attribution was left unassigned.`
+		);
+		return { radiant: undefined, dire: undefined, warnings };
+	}
+
+	if (namedRadiant && namedDire) {
+		// Both public names resolve to distinct GGD2L teams, so OpenDota is the
+		// authoritative side evidence: participants, result, and actions all
+		// come from it. Correct an explicit GGD2L pair instead of silently
+		// storing inverted team/action attribution.
+		if (explicitBoth && (radiant?.id !== namedRadiant.id || dire?.id !== namedDire.id)) {
+			corrected = true;
+		} else if (!explicitBoth) {
+			completed = true;
+		}
+		radiant = namedRadiant;
+		dire = namedDire;
+	} else if (namedRadiant) {
+		if (dire && dire.id === namedRadiant.id) {
+			dire = radiant && radiant.id !== namedRadiant.id ? radiant : undefined;
+			corrected = true;
+		} else if (radiant && radiant.id !== namedRadiant.id) {
+			corrected = true;
+		} else if (!radiant) {
+			completed = true;
+		}
+		radiant = namedRadiant;
+		dire ??= headerTeams.find((team) => team.id !== namedRadiant.id);
+	} else if (namedDire) {
+		if (radiant && radiant.id === namedDire.id) {
+			radiant = dire && dire.id !== namedDire.id ? dire : undefined;
+			corrected = true;
+		} else if (dire && dire.id !== namedDire.id) {
+			corrected = true;
+		} else if (!dire) {
+			completed = true;
+		}
+		dire = namedDire;
+		radiant ??= headerTeams.find((team) => team.id !== namedDire.id);
+	} else {
+		// GGD2L renders only one expanded game card in a static page; the other
+		// card's second team is a client-rendered template. Without a matching
+		// OpenDota name, the series header is the best remaining identity
+		// source, and the warning makes that inference explicit.
+		if (!radiant && dire) {
+			radiant = headerTeams.find((team) => team.id !== dire?.id);
+		}
+		if (!dire && radiant) {
+			dire = headerTeams.find((team) => team.id !== radiant?.id);
+		}
+		if (!radiant && !dire && headerTeams.length >= 2) {
+			radiant = headerTeams[0];
+			dire = headerTeams[1];
+			completed = true;
+		}
+	}
+
+	if (!explicitBoth && radiant && dire) completed = true;
+
+	if (radiant && dire && radiant.id === dire.id) {
+		warnings.push(
+			`${label} team identities conflict for Radiant and Dire; team attribution was left unassigned.`
+		);
+		return { radiant: undefined, dire: undefined, warnings };
+	}
+
+	if (corrected) {
+		warnings.push(
+			`${label} OpenDota team names show GGD2L side ids were reversed; corrected team and action attribution to match the result.`
+		);
+	} else if (completed) {
+		warnings.push(
+			`${label} side mapping was completed from OpenDota team names and the series header because GGD2L did not expose both game sides.`
 		);
 	}
 
-	if (!radiant || !dire || radiant.id === dire.id) {
-		warnings.push(
-			`${game.label ?? 'Game'} is missing a distinct GGD2L team identity for Radiant and Dire.`
-		);
+	if (!radiant || !dire) {
+		warnings.push(`${label} is missing a distinct GGD2L team identity for Radiant and Dire.`);
 	}
 
 	return { radiant, dire, warnings };

@@ -95,7 +95,12 @@ export async function getTeamLeagueHistory(
 	if (!team) return null;
 
 	const rows = await matchSelect(db)
-		.where(or(eq(leagueMatches.radiantTeamId, team.id), eq(leagueMatches.direTeamId, team.id)))
+		.where(
+			and(
+				eq(leagueMatches.childrenComplete, true),
+				or(eq(leagueMatches.radiantTeamId, team.id), eq(leagueMatches.direTeamId, team.id))
+			)
+		)
 		.orderBy(desc(leagueMatches.startTime), desc(leagueMatches.id));
 
 	const summary = rows.map((row) => {
@@ -155,6 +160,7 @@ export async function getPlayerLeagueHistory(
 		.leftJoin(direTeams, eq(direTeams.id, leagueMatches.direTeamId))
 		.where(
 			and(
+				eq(leagueMatches.childrenComplete, true),
 				eq(leagueMatchPlayers.openDotaAccountId, query.openDotaAccountId),
 				...(context ? [eq(leagueMatches.contextId, context.id)] : [])
 			)
@@ -250,14 +256,17 @@ export async function getHeadToHeadHistory(
 	const teamBIds = teamBRows.map((team) => team.id);
 	const rows = await matchSelect(db)
 		.where(
-			or(
-				and(
-					inArray(leagueMatches.radiantTeamId, teamAIds),
-					inArray(leagueMatches.direTeamId, teamBIds)
-				),
-				and(
-					inArray(leagueMatches.radiantTeamId, teamBIds),
-					inArray(leagueMatches.direTeamId, teamAIds)
+			and(
+				eq(leagueMatches.childrenComplete, true),
+				or(
+					and(
+						inArray(leagueMatches.radiantTeamId, teamAIds),
+						inArray(leagueMatches.direTeamId, teamBIds)
+					),
+					and(
+						inArray(leagueMatches.radiantTeamId, teamBIds),
+						inArray(leagueMatches.direTeamId, teamAIds)
+					)
 				)
 			)
 		)
@@ -435,6 +444,7 @@ function toMatchSummary(row: MatchJoinRow): LeagueMatchSummary {
 		...(toTeamRef(row.radiantTeam) ? { radiantTeam: toTeamRef(row.radiantTeam) } : {}),
 		...(toTeamRef(row.direTeam) ? { direTeam: toTeamRef(row.direTeam) } : {}),
 		warnings: row.match.warnings,
+		complete: row.match.childrenComplete,
 		importedAt: row.match.importedAt.toISOString(),
 		context: toContextRef(row.context),
 		...(toSeriesRef(row.series) ? { series: toSeriesRef(row.series) } : {})

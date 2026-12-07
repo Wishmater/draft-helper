@@ -173,6 +173,12 @@ export const leagueMatches = pgTable(
 		direTeamName: text('dire_team_name'),
 		leagueId: integer('league_id'),
 		warnings: jsonb('warnings').$type<string[]>().notNull(),
+		/**
+		 * False while a save is in progress or after a child write failure.
+		 * Queries expose this so an interrupted match is never treated as a
+		 * complete sample, and the next sync re-fetches it.
+		 */
+		childrenComplete: boolean('children_complete').notNull().default(false),
 		importedAt: timestampColumn('imported_at').notNull(),
 		updatedAt: timestampColumn('updated_at').notNull()
 	},

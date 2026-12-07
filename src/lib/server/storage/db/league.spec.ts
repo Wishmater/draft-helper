@@ -166,6 +166,7 @@ describe('durable league history', () => {
 			expect(details).toMatchObject({
 				sourceId: MATCH_SOURCE,
 				url: `https://www.opendota.com/matches/${MATCH_SOURCE}`,
+				complete: true,
 				radiantWin: true,
 				radiantScore: 61,
 				direScore: 31,
@@ -244,6 +245,101 @@ describe('durable league history', () => {
 			expect(details?.actions[0]?.heroId).toBe(99);
 			expect((await db.select().from(leagueMatches)).length).toBe(1);
 			expect((await db.select().from(leagueDraftActions)).length).toBe(24);
+		} finally {
+			await client.close();
+		}
+	});
+
+	it('deletes stale participants and actions on a smaller corrected re-import', async () => {
+		const { client, db } = await openDatabase();
+		try {
+			const repo = createLeagueRepository(db);
+			const seeded = await seedContext(repo, 'season-a', 'Season A');
+			const input = sampleMatchInput(seeded.context.id, seeded.radiant.id, seeded.dire.id, {
+				seriesId: seeded.series.id
+			});
+
+			await repo.saveMatch(
+				{
+					...input,
+					players: input.players.filter((player) => player.playerSlot !== 128),
+					actions: input.actions.filter((action) => action.order !== 10)
+				},
+				T0
+			);
+
+			const details = await getLeagueMatchDetails(db, {
+				contextSourceId: 'season-a',
+				sourceId: MATCH_SOURCE
+			});
+			expect(details?.complete).toBe(true);
+			expect(details?.participants.map((player) => player.playerSlot)).toEqual([
+				0, 1, 2, 3, 4, 129, 130, 131, 132
+			]);
+			expect(details?.actions.map((action) => action.order)).toEqual([
+				0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23
+			]);
+			expect(await repo.countMatchPlayers(seeded.match.matchId)).toBe(9);
+			expect(await repo.countDraftActions(seeded.match.matchId)).toBe(23);
+		} finally {
+			await client.close();
+		}
+	});
+
+	it('marks a child-write failure incomplete and repairs it on the next save', async () => {
+		const { client, db } = await openDatabase();
+		try {
+			const repo = createLeagueRepository(db);
+			const seeded = await seedContext(repo, 'season-a', 'Season A');
+			const input = sampleMatchInput(seeded.context.id, seeded.radiant.id, seeded.dire.id, {
+				seriesId: seeded.series.id
+			});
+			const firstPlayer = input.players[0];
+			if (!firstPlayer) throw new Error('sample match has no players');
+
+			await expect(
+				repo.saveMatch({
+					...input,
+					players: [...input.players, { ...firstPlayer, playerSlot: 'bad' as unknown as number }]
+				})
+			).rejects.toThrow();
+
+			const incomplete = await getLeagueMatchDetails(db, {
+				contextSourceId: 'season-a',
+				sourceId: MATCH_SOURCE
+			});
+			expect(incomplete?.complete).toBe(false);
+			const incompleteHistory = await getTeamLeagueHistory(db, {
+				contextSourceId: 'season-a',
+				teamSourceId: 'our-team'
+			});
+			expect(incompleteHistory?.sample.matches).toBe(0);
+			const [matchBeforeRepair] = await db.select().from(schema.leagueMatches);
+			expect(matchBeforeRepair?.childrenComplete).toBe(false);
+
+			await repo.saveMatch(
+				{
+					...input,
+					players: input.players.slice(0, 9),
+					actions: input.actions.slice(0, 23)
+				},
+				T0
+			);
+
+			const repaired = await getLeagueMatchDetails(db, {
+				contextSourceId: 'season-a',
+				sourceId: MATCH_SOURCE
+			});
+			expect(repaired?.complete).toBe(true);
+			expect(repaired?.participants).toHaveLength(9);
+			expect(repaired?.actions).toHaveLength(23);
+			expect(await repo.countMatchPlayers(seeded.match.matchId)).toBe(9);
+			expect(await repo.countDraftActions(seeded.match.matchId)).toBe(23);
+			const repairedHistory = await getTeamLeagueHistory(db, {
+				contextSourceId: 'season-a',
+				teamSourceId: 'our-team'
+			});
+			expect(repairedHistory?.sample.matches).toBe(1);
 		} finally {
 			await client.close();
 		}

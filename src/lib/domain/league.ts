@@ -78,6 +78,8 @@ export interface LeagueMatchSummary {
 	radiantTeam?: LeagueTeamRef;
 	direTeam?: LeagueTeamRef;
 	warnings: string[];
+	/** False if a save was interrupted before its participants/actions settled. */
+	complete: boolean;
 	importedAt: string;
 	context: LeagueContextRef;
 	series?: LeagueSeriesRef;

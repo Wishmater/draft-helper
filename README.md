@@ -100,10 +100,18 @@ expiring provider-cache row:
 - `league_draft_actions` — ordered pick/ban action, hero, side, and team.
 
 Source identities are unique per context, so re-importing a match updates its
-match, participant, and action rows instead of duplicating them. The same GGD2L
-series or OpenDota match id imported into another context remains a separate
-record. Wins and losses are retained as evidence only; no draft causation is
-claimed.
+match, participant, and action rows instead of duplicating them. Child rows
+absent from a smaller corrected re-import are removed rather than left behind.
+The same GGD2L series or OpenDota match id imported into another context remains
+a separate record. Wins and losses are retained as evidence only; no draft
+causation is claimed.
+
+PGlite and the Neon HTTP driver do not share a usable interactive transaction
+interface, so a match is written with `childrenComplete = false`, its child rows
+are reconciled, and only then is the marker flipped to true. A failed write is
+therefore exposed as incomplete to queries, excluded from team/player/head-to-head
+samples, and re-fetched by the next sync instead of being treated as a complete
+sample.
 
 `POST /api/league/sync` accepts only GGD2L ids from a Task 06A import (or one
 player id for server-side discovery):
@@ -129,7 +137,7 @@ Narrow query helpers in
 - current-team history and recency/sample metadata for one competition context;
 - global-player league history across teams and contexts, with hero aggregates;
 - previous head-to-heads with ordered draft actions;
-- one full match's participants and ordered actions;
+- one full match's participants, ordered actions, and complete/incomplete flag;
 - known league match ids to pass to the pub-history normalizer so a league game
   is not counted twice.
 

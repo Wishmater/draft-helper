@@ -1,0 +1,1 @@
+ALTER TABLE "league_matches" ADD COLUMN "children_complete" boolean DEFAULT false NOT NULL;

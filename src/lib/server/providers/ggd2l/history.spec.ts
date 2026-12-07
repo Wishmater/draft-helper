@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
+import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import { migrate } from 'drizzle-orm/pglite/migrator';
 import { describe, expect, it, vi } from 'vitest';
@@ -39,19 +40,21 @@ interface SeriesFixtureOptions {
 	status?: Match['status'];
 	/** Mirrors GGD2L collapsing one game and rendering only one team side. */
 	singleSidedGame?: boolean;
+	/** Simulate inverted GGD2L Card sides relative to OpenDota. */
+	swapExplicitSides?: boolean;
 }
 
 function seriesPage(options: SeriesFixtureOptions): Ggd2lPageResult<Match> {
 	const matchIds = options.matchIds ?? [MATCH_ID];
+	const cardRadiant = options.swapExplicitSides ? options.teamB : options.teamA;
+	const cardDire = options.swapExplicitSides ? options.teamA : options.teamB;
 	const games = matchIds.map((matchId, index) => ({
 		label: `Game ${index + 1}`,
 		status: 'completed' as const,
-		radiantTeamId: options.teamA.id,
-		radiantTeamName: options.teamA.name,
-		...(options.singleSidedGame
-			? {}
-			: { direTeamId: options.teamB.id, direTeamName: options.teamB.name }),
-		winnerTeamId: options.teamA.id,
+		radiantTeamId: cardRadiant.id,
+		radiantTeamName: cardRadiant.name,
+		...(options.singleSidedGame ? {} : { direTeamId: cardDire.id, direTeamName: cardDire.name }),
+		winnerTeamId: cardRadiant.id,
 		durationSeconds: 2400 + index,
 		radiantKills: 40 + index,
 		direKills: 30 + index,
@@ -311,6 +314,47 @@ describe('syncGgd2lLeagueHistory', () => {
 		}
 	});
 
+	it('re-fetches a stored match that was left incomplete by a failed child write', async () => {
+		const { client, db } = await openDatabase();
+		try {
+			const ggd2l = fakeGgd2l({
+				seasonId: 'season-a',
+				seasonName: 'Season A',
+				teamA: { id: 'team-a', name: 'Team A' },
+				teamB: { id: 'team-b', name: 'Team B' }
+			});
+			const openDota = fakeOpenDota((matchId) =>
+				matchDetails(matchId, { radiantName: 'Team A', direName: 'Team B' })
+			);
+
+			await syncGgd2lLeagueHistory(explicitRequest('team-a', 'team-b'), {
+				db,
+				ggd2l: ggd2l.provider,
+				openDota: openDota.provider,
+				now: () => T0
+			});
+			await db
+				.update(leagueMatches)
+				.set({ childrenComplete: false })
+				.where(eq(leagueMatches.sourceId, String(MATCH_ID)));
+
+			const second = await syncGgd2lLeagueHistory(explicitRequest('team-a', 'team-b'), {
+				db,
+				ggd2l: ggd2l.provider,
+				openDota: openDota.provider,
+				now: () => T0
+			});
+
+			expect(openDota.getMatchDetails).toHaveBeenCalledTimes(2);
+			expect(second.series[0]?.storedMatches).toEqual([String(MATCH_ID)]);
+			expect(second.series[0]?.skippedMatches).toEqual([]);
+			const [match] = await db.select().from(leagueMatches);
+			expect(match?.childrenComplete).toBe(true);
+		} finally {
+			await client.close();
+		}
+	});
+
 	it('completes a missing game side from OpenDota names and the series header', async () => {
 		const { client, db } = await openDatabase();
 		try {
@@ -333,7 +377,7 @@ describe('syncGgd2lLeagueHistory', () => {
 			});
 
 			expect(result.series[0]?.warnings.join(' ')).toContain(
-				'side mapping was completed from the series header'
+				'side mapping was completed from OpenDota team names and the series header'
 			);
 			const details = await getLeagueMatchDetails(db, {
 				contextSourceId: 'season-a',
@@ -341,6 +385,97 @@ describe('syncGgd2lLeagueHistory', () => {
 			});
 			expect(details?.radiantTeam).toMatchObject({ sourceId: 'team-a', name: 'Team A' });
 			expect(details?.direTeam).toMatchObject({ sourceId: 'team-b', name: 'Team B' });
+		} finally {
+			await client.close();
+		}
+	});
+
+	it('corrects inverted GGD2L sides so result, participants, and actions agree with OpenDota', async () => {
+		const { client, db } = await openDatabase();
+		try {
+			const ggd2l = fakeGgd2l({
+				seasonId: 'season-a',
+				seasonName: 'Season A',
+				teamA: { id: 'team-a', name: 'Team A' },
+				teamB: { id: 'team-b', name: 'Team B' },
+				swapExplicitSides: true
+			});
+			const openDota = fakeOpenDota((matchId) =>
+				matchDetails(matchId, { radiantName: 'Team A', direName: 'Team B', radiantWin: true })
+			);
+
+			const result = await syncGgd2lLeagueHistory(explicitRequest('team-a', 'team-b'), {
+				db,
+				ggd2l: ggd2l.provider,
+				openDota: openDota.provider,
+				now: () => T0
+			});
+
+			expect(result.series[0]?.warnings.join(' ')).toContain('GGD2L side ids were reversed');
+			const details = await getLeagueMatchDetails(db, {
+				contextSourceId: 'season-a',
+				sourceId: String(MATCH_ID)
+			});
+			expect(details).toMatchObject({
+				radiantWin: true,
+				radiantTeam: { sourceId: 'team-a', name: 'Team A' },
+				direTeam: { sourceId: 'team-b', name: 'Team B' }
+			});
+			expect(
+				details?.participants
+					.filter((player) => player.side === 'radiant')
+					.map((player) => player.team?.sourceId)
+			).toEqual(Array(5).fill('team-a'));
+			expect(
+				details?.participants
+					.filter((player) => player.side === 'dire')
+					.map((player) => player.team?.sourceId)
+			).toEqual(Array(5).fill('team-b'));
+			expect(details?.actions[0]).toMatchObject({
+				order: 0,
+				side: 'radiant',
+				team: { sourceId: 'team-a' }
+			});
+			expect(details?.actions[1]).toMatchObject({
+				order: 1,
+				side: 'dire',
+				team: { sourceId: 'team-b' }
+			});
+		} finally {
+			await client.close();
+		}
+	});
+
+	it('does not assign inverted teams when OpenDota names conflict ambiguously', async () => {
+		const { client, db } = await openDatabase();
+		try {
+			const ggd2l = fakeGgd2l({
+				seasonId: 'season-a',
+				seasonName: 'Season A',
+				teamA: { id: 'team-a', name: 'Team A' },
+				teamB: { id: 'team-b', name: 'Team B' }
+			});
+			const openDota = fakeOpenDota((matchId) =>
+				matchDetails(matchId, { radiantName: 'Team A', direName: 'Team A' })
+			);
+
+			await syncGgd2lLeagueHistory(explicitRequest('team-a', 'team-b'), {
+				db,
+				ggd2l: ggd2l.provider,
+				openDota: openDota.provider,
+				now: () => T0
+			});
+
+			const details = await getLeagueMatchDetails(db, {
+				contextSourceId: 'season-a',
+				sourceId: String(MATCH_ID)
+			});
+			expect(details?.radiantTeam).toBeUndefined();
+			expect(details?.direTeam).toBeUndefined();
+			expect(details?.participants.every((player) => player.team === undefined)).toBe(true);
+			expect(details?.actions.every((action) => action.team === undefined)).toBe(true);
+			expect(details?.warnings.join(' ')).toContain('team attribution was left unassigned');
+			expect(details?.radiantWin).toBe(true);
 		} finally {
 			await client.close();
 		}
@@ -475,6 +610,7 @@ describe('syncGgd2lLeagueHistory', () => {
 				contextSourceId: 'season-a',
 				sourceId: String(MATCH_ID)
 			});
+			expect(details?.complete).toBe(false);
 			expect(details?.participants).toEqual([]);
 			expect(details?.actions).toEqual([]);
 			expect(details?.warnings).toEqual(

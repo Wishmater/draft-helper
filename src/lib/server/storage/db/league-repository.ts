@@ -7,7 +7,7 @@
  * competition context remains a separate record.
  */
 
-import { and, eq } from 'drizzle-orm';
+import { and, eq, notInArray } from 'drizzle-orm';
 import type { ProviderDatabase } from './cache-store';
 import {
 	leagueContexts,
@@ -299,6 +299,14 @@ export function createLeagueRepository(db: ProviderDatabase) {
 			return rows.length;
 		},
 
+		/**
+		 * PGlite and the Neon HTTP driver do not share a usable interactive
+		 * transaction API, so this writes the parent first with
+		 * `childrenComplete = false`, reconciles all child rows, and only then
+		 * flips the marker. A failure or an empty participants/actions response
+		 * leaves an explicitly incomplete match that the next sync re-fetches
+		 * instead of treating it as a complete sample.
+		 */
 		async saveMatch(input: LeagueMatchInput, now = new Date()): Promise<LeagueMatchSaveResult> {
 			const existing = await this.findMatch(input.contextId, input.source, input.sourceId);
 			const [match] = await db
@@ -322,6 +330,7 @@ export function createLeagueRepository(db: ProviderDatabase) {
 					direTeamName: input.direTeamName,
 					leagueId: input.leagueId,
 					warnings: input.warnings,
+					childrenComplete: false,
 					importedAt: now,
 					updatedAt: now
 				})
@@ -351,6 +360,7 @@ export function createLeagueRepository(db: ProviderDatabase) {
 						...(input.direTeamName !== undefined ? { direTeamName: input.direTeamName } : {}),
 						...(input.leagueId !== undefined ? { leagueId: input.leagueId } : {}),
 						warnings: input.warnings,
+						childrenComplete: false,
 						importedAt: now,
 						updatedAt: now
 					}
@@ -399,6 +409,21 @@ export function createLeagueRepository(db: ProviderDatabase) {
 					});
 			}
 
+			// A corrected re-import replaces the participant set. An empty set is
+			// treated as upstream partial data, so known children are preserved
+			// until a later complete sync can reconcile them.
+			if (input.players.length > 0) {
+				const playerSlots = [...new Set(input.players.map((player) => player.playerSlot))];
+				await db
+					.delete(leagueMatchPlayers)
+					.where(
+						and(
+							eq(leagueMatchPlayers.matchId, match.id),
+							notInArray(leagueMatchPlayers.playerSlot, playerSlots)
+						)
+					);
+			}
+
 			for (const action of input.actions) {
 				await db
 					.insert(leagueDraftActions)
@@ -424,6 +449,29 @@ export function createLeagueRepository(db: ProviderDatabase) {
 						}
 					});
 			}
+
+			// Same rule for draft actions: preserve a known set when a partial
+			// upstream response omits picks_bans, but mark the match incomplete.
+			if (input.actions.length > 0) {
+				const actionOrders = [...new Set(input.actions.map((action) => action.order))];
+				await db
+					.delete(leagueDraftActions)
+					.where(
+						and(
+							eq(leagueDraftActions.matchId, match.id),
+							notInArray(leagueDraftActions.actionOrder, actionOrders)
+						)
+					);
+			}
+
+			await db
+				.update(leagueMatches)
+				.set({
+					childrenComplete: input.players.length > 0 && input.actions.length > 0,
+					updatedAt: now
+				})
+				.where(eq(leagueMatches.id, match.id))
+				.returning();
 
 			return { matchId: match.id, created: !existing };
 		},
