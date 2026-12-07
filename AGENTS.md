@@ -15,5 +15,6 @@
 ## Task coordination
 
 - Work through GitHub task issues sequentially and keep each implementation scoped to its issue.
-- Implementation subagents may use `opencode-go/deepseek-v4.1-flash` while the coordinating agent uses its own model.
+- **Every subagent, without exception, must use `opencode-go/deepseek-v4.1-flash`. This includes `general`, `reviewer`, `explore`, and every other current or future subagent type.**
+- The coordinating agent must set that model explicitly on every new subagent launch. Never inherit the coordinator's model, never use Kimi K3.1 Pro for any subagent, and never fall back to another model without the user's explicit approval. If DeepSeek Flash is unavailable, stop and ask the user.
 - Built-in `general` subagents cannot use the interactive question tool. They must stop and return a clearly marked question rather than guess; the coordinating agent relays the question and resumes the same child session with the answer.
