@@ -27,18 +27,26 @@ function limits(overrides: Partial<EvidenceQuotaLimits> = {}): EvidenceQuotaLimi
 	return { ...DEFAULT_EVIDENCE_QUOTA_LIMITS, ...overrides };
 }
 
+function clientKey(address: string): string {
+	const key = evidenceClientKey(address);
+	if (!key) throw new Error('Test client address produced no quota key.');
+	return key;
+}
+
 describe('report evidence quota', () => {
-	it('hashes the client address instead of storing it', () => {
-		const key = evidenceClientKey('203.0.113.7');
+	it('hashes a real client address and refuses to create a shared unknown bucket', () => {
+		const key = clientKey('203.0.113.7');
 		expect(key).toHaveLength(64);
 		expect(key).not.toContain('203.0.113.7');
-		expect(evidenceClientKey('203.0.113.7')).toBe(key);
+		expect(clientKey('203.0.113.7')).toBe(key);
+		expect(evidenceClientKey(undefined)).toBeUndefined();
+		expect(evidenceClientKey('   ')).toBeUndefined();
 	});
 
 	it('allows a normal report and makes a repeat with the same account ids cheap', async () => {
 		const { client, db } = await openDatabase();
 		try {
-			const key = evidenceClientKey('198.51.100.4');
+			const key = clientKey('198.51.100.4');
 			const first = await consumeEvidenceQuota(db, {
 				clientKey: key,
 				accountIds: [1000, 1001, 1002],
@@ -68,7 +76,7 @@ describe('report evidence quota', () => {
 		const { client, db } = await openDatabase();
 		try {
 			const decision = await consumeEvidenceQuota(db, {
-				clientKey: evidenceClientKey('198.51.100.8'),
+				clientKey: clientKey('198.51.100.8'),
 				accountIds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
 				now: T0,
 				limits: limits({ maxAccountsPerRequest: 12 })
@@ -84,10 +92,10 @@ describe('report evidence quota', () => {
 		}
 	});
 
-	it('exhausts distinct-account allowance but still allows already-seen accounts', async () => {
+	it('exhausts distinct-account allowance and keeps an over-limit row denied', async () => {
 		const { client, db } = await openDatabase();
 		try {
-			const key = evidenceClientKey('198.51.100.9');
+			const key = clientKey('198.51.100.9');
 			const settings = limits({ maxDistinctAccounts: 3 });
 
 			expect(
@@ -122,16 +130,20 @@ describe('report evidence quota', () => {
 				reason: 'account-limit',
 				limit: 3
 			});
+			// The rejected call leaves the over-limit union in place, so later
+			// calls stay denied until the window resets instead of retrying from
+			// a stale read that could admit another upstream call.
 			expect(
-				(
-					await consumeEvidenceQuota(db, {
-						clientKey: key,
-						accountIds: [1000, 1002],
-						now: T0,
-						limits: settings
-					})
-				).allowed
-			).toBe(true);
+				await consumeEvidenceQuota(db, {
+					clientKey: key,
+					accountIds: [1000, 1002],
+					now: T0,
+					limits: settings
+				})
+			).toMatchObject({
+				allowed: false,
+				reason: 'account-limit'
+			});
 		} finally {
 			await client.close();
 		}
@@ -140,7 +152,7 @@ describe('report evidence quota', () => {
 	it('exhausts the request allowance and resets after the window', async () => {
 		const { client, db } = await openDatabase();
 		try {
-			const key = evidenceClientKey('198.51.100.10');
+			const key = clientKey('198.51.100.10');
 			const settings = limits({ maxRequests: 2, windowMs: 60_000 });
 
 			expect(
@@ -185,6 +197,62 @@ describe('report evidence quota', () => {
 					})
 				).allowed
 			).toBe(true);
+		} finally {
+			await client.close();
+		}
+	});
+
+	it('does not lose concurrent request increments beyond the cap', async () => {
+		const { client, db } = await openDatabase();
+		try {
+			const key = clientKey('198.51.100.11');
+			const settings = limits({ maxRequests: 5, maxDistinctAccounts: 100 });
+			const results = await Promise.all(
+				Array.from({ length: 20 }, () =>
+					consumeEvidenceQuota(db, {
+						clientKey: key,
+						accountIds: [1000],
+						now: T0,
+						limits: settings
+					})
+				)
+			);
+
+			expect(results.filter((decision) => decision.allowed)).toHaveLength(5);
+			const [row] = await db
+				.select()
+				.from(reportEvidenceUsage)
+				.where(eq(reportEvidenceUsage.clientKey, key));
+			expect(row?.requestCount).toBe(20);
+		} finally {
+			await client.close();
+		}
+	});
+
+	it('does not lose concurrent account unions beyond the cap', async () => {
+		const { client, db } = await openDatabase();
+		try {
+			const key = clientKey('198.51.100.12');
+			const settings = limits({ maxRequests: 100, maxDistinctAccounts: 3 });
+			const accountIds = Array.from({ length: 10 }, (_, index) => 1000 + index);
+			const results = await Promise.all(
+				accountIds.map((accountId) =>
+					consumeEvidenceQuota(db, {
+						clientKey: key,
+						accountIds: [accountId],
+						now: T0,
+						limits: settings
+					})
+				)
+			);
+
+			expect(results.filter((decision) => decision.allowed)).toHaveLength(3);
+			const [row] = await db
+				.select()
+				.from(reportEvidenceUsage)
+				.where(eq(reportEvidenceUsage.clientKey, key));
+			expect(row?.requestCount).toBe(10);
+			expect(row?.accountIds).toEqual(accountIds);
 		} finally {
 			await client.close();
 		}

@@ -178,12 +178,15 @@ Task 07 adds a pure recommendation layer on top of the manual workspace:
   `report_evidence_usage`: one rolling hour, 60 report loads, at most 12
   OpenDota account ids per report, and at most 30 new distinct account ids per
   client window. Only a SHA-256 hash of the adapter client address is stored,
-  never the raw address. Repeating the same account ids does not spend more
-  distinct-account allowance and normally remains an OpenDota cache hit.
-  Exhausted clients receive HTTP 429 with `Retry-After` before a provider is
-  created, so no upstream quota is spent. If the shared quota store cannot be
-  read, the endpoint fails closed with HTTP 503 and leaves the manual report
-  untouched.
+  never the raw address. Each request consumes the allowance with one atomic
+  PostgreSQL upsert/returning, so concurrent serverless calls cannot both slip
+  past a cap or lose count/account updates. Repeating the same account ids does
+  not spend more distinct-account allowance and normally remains an OpenDota
+  cache hit. Exhausted clients receive HTTP 429 with `Retry-After` before a
+  provider is created, so no upstream quota is spent. If the shared quota store
+  cannot be read, or the adapter cannot provide a client address, the endpoint
+  fails closed with HTTP 503 and leaves the manual report untouched. There is no
+  shared unknown-client bucket.
 
 ## Database setup and migrations
 

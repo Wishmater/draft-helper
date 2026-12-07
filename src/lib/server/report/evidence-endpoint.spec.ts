@@ -121,4 +121,81 @@ describe('processEvidenceRequest quota integration', () => {
 			await client.close();
 		}
 	});
+
+	it.each([undefined, '', '   '])(
+		'fails closed before provider creation when the client address is %p',
+		async (clientAddress) => {
+			const { client, db } = await openDatabase();
+			try {
+				const { provider } = fakeProvider();
+				const getOpenDota = vi.fn(() => Promise.resolve(provider));
+				const result = await processEvidenceRequest(body([1000]), {
+					db,
+					getOpenDota,
+					clientAddress,
+					now: () => T0
+				});
+
+				expect(result.status).toBe(503);
+				expect(result.body).toMatchObject({ reason: 'missing-client-address' });
+				expect(getOpenDota).not.toHaveBeenCalled();
+			} finally {
+				await client.close();
+			}
+		}
+	);
+
+	it('never lets concurrent requests exceed the request cap or lose updates', async () => {
+		const { client, db } = await openDatabase();
+		try {
+			const { provider, getPlayerHeroHistory } = fakeProvider();
+			const getOpenDota = vi.fn(() => Promise.resolve(provider));
+			const options = {
+				db,
+				getOpenDota,
+				clientAddress: '203.0.113.32',
+				now: () => T0,
+				limits: limits({ maxRequests: 3, maxDistinctAccounts: 100 })
+			};
+
+			const results = await Promise.all(
+				Array.from({ length: 12 }, () => processEvidenceRequest(body([1000]), options))
+			);
+
+			expect(results.filter((result) => result.status === 200)).toHaveLength(3);
+			expect(results.filter((result) => result.status === 429)).toHaveLength(9);
+			expect(getOpenDota).toHaveBeenCalledTimes(3);
+			expect(getPlayerHeroHistory).toHaveBeenCalledTimes(3);
+		} finally {
+			await client.close();
+		}
+	});
+
+	it('never lets concurrent distinct accounts exceed the account cap', async () => {
+		const { client, db } = await openDatabase();
+		try {
+			const { provider, getPlayerHeroHistory } = fakeProvider();
+			const getOpenDota = vi.fn(() => Promise.resolve(provider));
+			const options = {
+				db,
+				getOpenDota,
+				clientAddress: '203.0.113.33',
+				now: () => T0,
+				limits: limits({ maxRequests: 100, maxDistinctAccounts: 2 })
+			};
+
+			const results = await Promise.all(
+				Array.from({ length: 8 }, (_, index) =>
+					processEvidenceRequest(body([1000 + index]), options)
+				)
+			);
+
+			expect(results.filter((result) => result.status === 200)).toHaveLength(2);
+			expect(results.filter((result) => result.status === 429)).toHaveLength(6);
+			expect(getOpenDota).toHaveBeenCalledTimes(2);
+			expect(getPlayerHeroHistory).toHaveBeenCalledTimes(2);
+		} finally {
+			await client.close();
+		}
+	});
 });

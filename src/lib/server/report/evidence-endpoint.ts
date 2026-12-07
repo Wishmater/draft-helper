@@ -35,12 +35,24 @@ export async function processEvidenceRequest(
 	options: EvidenceEndpointOptions
 ): Promise<EvidenceEndpointResult> {
 	const input = validateEvidenceRequest(body);
+	const clientKey = evidenceClientKey(options.clientAddress);
+	if (!clientKey) {
+		return {
+			status: 503,
+			body: {
+				error:
+					'Client address is unavailable, so league/pub evidence cannot be rate-limited safely. Your manual report is unchanged.',
+				reason: 'missing-client-address'
+			}
+		};
+	}
+
 	const accountIds = input.players
 		.map((player) => player.openDotaAccountId)
 		.filter((id): id is number => id !== undefined);
 
 	const decision = await consumeEvidenceQuota(options.db, {
-		clientKey: evidenceClientKey(options.clientAddress),
+		clientKey,
 		accountIds,
 		...(options.now ? { now: options.now() } : {}),
 		...(options.limits ? { limits: options.limits } : {})
@@ -78,5 +90,5 @@ function quotaMessage(denial: EvidenceQuotaDenied): string {
 	if (denial.reason === 'request-limit') {
 		return `Too many evidence refreshes from this client. Try again in ${denial.retryAfterSeconds} seconds.`;
 	}
-	return `This client reached the hourly limit of ${denial.limit} distinct OpenDota accounts. Existing account ids can still refresh; try new accounts again in ${denial.retryAfterSeconds} seconds.`;
+	return `This client exceeded the hourly limit of ${denial.limit} distinct OpenDota accounts. Try again in ${denial.retryAfterSeconds} seconds when the window resets.`;
 }

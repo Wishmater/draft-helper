@@ -9,11 +9,14 @@
  * Only a SHA-256 hash of the client address is stored, never the raw address.
  * Repeating the same account ids does not spend additional distinct-account
  * allowance, and the OpenDota provider cache still prevents repeated upstream
- * calls for the same accounts.
+ * calls for the same accounts. Allowance consumption is one atomic PostgreSQL
+ * upsert/returning so concurrent serverless instances cannot both pass a cap or
+ * lose count/account updates; rejected calls may leave an over-limit row that
+ * keeps later calls denied until the window resets.
  */
 
 import { createHash } from 'node:crypto';
-import { eq, lt } from 'drizzle-orm';
+import { lt, sql } from 'drizzle-orm';
 import type { ProviderDatabase } from '../storage/db/cache-store';
 import { reportEvidenceUsage } from '../storage/db/schema';
 
@@ -67,8 +70,9 @@ export interface EvidenceQuotaInput {
 }
 
 /** Hash the adapter-provided client address before any database write. */
-export function evidenceClientKey(address: string | undefined): string {
-	const normalized = address?.trim() || 'unknown-client';
+export function evidenceClientKey(address: string | undefined): string | undefined {
+	const normalized = address?.trim();
+	if (!normalized) return undefined;
 	return createHash('sha256').update(`draft-helper:report-evidence:${normalized}`).digest('hex');
 }
 
@@ -91,23 +95,52 @@ export async function consumeEvidenceQuota(
 		};
 	}
 
-	const [existing] = await db
-		.select()
-		.from(reportEvidenceUsage)
-		.where(eq(reportEvidenceUsage.clientKey, input.clientKey))
-		.limit(1);
+	const cutoff = new Date(now.getTime() - limits.windowMs);
+	const [row] = await db
+		.insert(reportEvidenceUsage)
+		.values({
+			clientKey: input.clientKey,
+			windowStart: now,
+			requestCount: 1,
+			accountIds,
+			updatedAt: now
+		})
+		.onConflictDoUpdate({
+			target: reportEvidenceUsage.clientKey,
+			set: {
+				windowStart: sql`CASE
+					WHEN ${reportEvidenceUsage.windowStart} <= ${cutoff} THEN ${now}
+					ELSE ${reportEvidenceUsage.windowStart}
+				END`,
+				requestCount: sql`CASE
+					WHEN ${reportEvidenceUsage.windowStart} <= ${cutoff} THEN 1
+					ELSE ${reportEvidenceUsage.requestCount} + 1
+				END`,
+				accountIds: sql`CASE
+					WHEN ${reportEvidenceUsage.windowStart} <= ${cutoff} THEN excluded.account_ids
+					ELSE COALESCE((
+						SELECT jsonb_agg(DISTINCT ids.value ORDER BY ids.value)
+						FROM jsonb_array_elements(
+							${reportEvidenceUsage.accountIds} || excluded.account_ids
+						) AS ids(value)
+					), '[]'::jsonb)
+				END`,
+				updatedAt: now
+			}
+		})
+		.returning();
 
-	const windowExpired =
-		!existing || now.getTime() - existing.windowStart.getTime() >= limits.windowMs;
-	const windowStart = windowExpired ? now : existing.windowStart;
-	const requestCount = windowExpired ? 0 : existing.requestCount;
-	const existingAccounts = windowExpired ? new Set<number>() : new Set(existing.accountIds);
+	if (!row) throw new Error('Report evidence quota upsert returned no row.');
+
 	const retryAfterSeconds = Math.max(
 		0,
-		Math.ceil((windowStart.getTime() + limits.windowMs - now.getTime()) / 1000)
+		Math.ceil((row.windowStart.getTime() + limits.windowMs - now.getTime()) / 1000)
 	);
 
-	if (requestCount + 1 > limits.maxRequests) {
+	// The upsert always increments/merges atomically. Calls that land beyond a
+	// cap are denied, and their over-limit counter/account union intentionally
+	// keeps later calls denied instead of retrying from a stale read.
+	if (row.requestCount > limits.maxRequests) {
 		return {
 			allowed: false,
 			reason: 'request-limit',
@@ -116,8 +149,7 @@ export async function consumeEvidenceQuota(
 		};
 	}
 
-	const nextAccounts = new Set([...existingAccounts, ...accountIds]);
-	if (nextAccounts.size > limits.maxDistinctAccounts) {
+	if (row.accountIds.length > limits.maxDistinctAccounts) {
 		return {
 			allowed: false,
 			reason: 'account-limit',
@@ -127,32 +159,13 @@ export async function consumeEvidenceQuota(
 	}
 
 	await db
-		.insert(reportEvidenceUsage)
-		.values({
-			clientKey: input.clientKey,
-			windowStart,
-			requestCount: requestCount + 1,
-			accountIds: [...nextAccounts].sort((a, b) => a - b),
-			updatedAt: now
-		})
-		.onConflictDoUpdate({
-			target: reportEvidenceUsage.clientKey,
-			set: {
-				windowStart,
-				requestCount: requestCount + 1,
-				accountIds: [...nextAccounts].sort((a, b) => a - b),
-				updatedAt: now
-			}
-		});
-
-	await db
 		.delete(reportEvidenceUsage)
 		.where(lt(reportEvidenceUsage.windowStart, new Date(now.getTime() - ROW_RETENTION_MS)));
 
 	return {
 		allowed: true,
-		remainingRequests: Math.max(0, limits.maxRequests - (requestCount + 1)),
-		remainingAccounts: Math.max(0, limits.maxDistinctAccounts - nextAccounts.size),
+		remainingRequests: Math.max(0, limits.maxRequests - row.requestCount),
+		remainingAccounts: Math.max(0, limits.maxDistinctAccounts - row.accountIds.length),
 		retryAfterSeconds
 	};
 }
