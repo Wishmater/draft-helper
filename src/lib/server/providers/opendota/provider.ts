@@ -18,7 +18,11 @@ import { OpenDotaError } from './errors';
 import { normalizePlayerHeroHistory, type PlayerHeroHistoryResult } from './history';
 import type {
 	HeroConstantsResult,
+	HeroMatchupsResult,
+	HeroStatsResult,
 	ParsedHeroConstants,
+	ParsedHeroMatchups,
+	ParsedHeroStats,
 	ParsedMatchDetails,
 	ParsedMatches
 } from './types';
@@ -29,6 +33,8 @@ export const PLAYER_HISTORY_FRESH_MS = 6 * 60 * 60 * 1000;
 export const MATCH_DETAILS_FRESH_MS = 6 * 60 * 60 * 1000;
 /** Hero ids and roles change only with a Dota patch. */
 export const HERO_CONSTANTS_FRESH_MS = 7 * 24 * 60 * 60 * 1000;
+/** Matchup tables and hero-strength baselines change with the data patch. */
+export const MATCHUP_FRESH_MS = 24 * 60 * 60 * 1000;
 
 export interface MatchDetailsResult extends ParsedMatchDetails {
 	fetchedAt: string;
@@ -48,12 +54,16 @@ export interface OpenDotaProvider {
 	): Promise<PlayerHeroHistoryResult>;
 	getMatchDetails(matchId: number): Promise<MatchDetailsResult>;
 	getHeroConstants(): Promise<HeroConstantsResult>;
+	getHeroMatchups(heroId: number): Promise<HeroMatchupsResult>;
+	getHeroStats(): Promise<HeroStatsResult>;
 }
 
 export interface OpenDotaClientLike {
 	getPlayerMatches(accountId: number, limit?: number): Promise<ParsedMatches>;
 	getMatchDetails(matchId: number): Promise<ParsedMatchDetails>;
 	getHeroConstants(): Promise<ParsedHeroConstants>;
+	getHeroMatchups(heroId: number): Promise<ParsedHeroMatchups>;
+	getHeroStats(): Promise<ParsedHeroStats>;
 }
 
 export interface OpenDotaProviderOptions {
@@ -63,6 +73,7 @@ export interface OpenDotaProviderOptions {
 	historyFreshMs?: number;
 	matchDetailsFreshMs?: number;
 	constantsFreshMs?: number;
+	matchupFreshMs?: number;
 }
 
 export class DefaultOpenDotaProvider implements OpenDotaProvider {
@@ -72,6 +83,7 @@ export class DefaultOpenDotaProvider implements OpenDotaProvider {
 	private readonly historyFreshMs: number;
 	private readonly matchDetailsFreshMs: number;
 	private readonly constantsFreshMs: number;
+	private readonly matchupFreshMs: number;
 
 	constructor(options: OpenDotaProviderOptions = {}) {
 		this.client = options.client ?? new OpenDotaClient();
@@ -80,6 +92,7 @@ export class DefaultOpenDotaProvider implements OpenDotaProvider {
 		this.historyFreshMs = options.historyFreshMs ?? PLAYER_HISTORY_FRESH_MS;
 		this.matchDetailsFreshMs = options.matchDetailsFreshMs ?? MATCH_DETAILS_FRESH_MS;
 		this.constantsFreshMs = options.constantsFreshMs ?? HERO_CONSTANTS_FRESH_MS;
+		this.matchupFreshMs = options.matchupFreshMs ?? MATCHUP_FRESH_MS;
 	}
 
 	async getPlayerHeroHistory(
@@ -147,6 +160,42 @@ export class DefaultOpenDotaProvider implements OpenDotaProvider {
 			stale: cached.stale
 		};
 	}
+
+	async getHeroMatchups(heroId: number): Promise<HeroMatchupsResult> {
+		assertHeroId(heroId);
+
+		const cached = await getOrFetch(this.cache, {
+			key: `opendota:hero-matchups:v1:${heroId}`,
+			provider: 'opendota',
+			resource: 'hero-matchups',
+			freshForMs: this.matchupFreshMs,
+			now: this.now,
+			fetch: () => this.client.getHeroMatchups(heroId)
+		});
+
+		return {
+			...cached.value,
+			fetchedAt: cached.fetchedAt,
+			stale: cached.stale
+		};
+	}
+
+	async getHeroStats(): Promise<HeroStatsResult> {
+		const cached = await getOrFetch(this.cache, {
+			key: 'opendota:hero-stats:v1',
+			provider: 'opendota',
+			resource: 'hero-stats',
+			freshForMs: this.matchupFreshMs,
+			now: this.now,
+			fetch: () => this.client.getHeroStats()
+		});
+
+		return {
+			...cached.value,
+			fetchedAt: cached.fetchedAt,
+			stale: cached.stale
+		};
+	}
 }
 
 let sharedProvider: Promise<OpenDotaProvider> | undefined;
@@ -206,5 +255,11 @@ function assertLimit(limit: number): void {
 function assertMatchId(matchId: number): void {
 	if (!Number.isSafeInteger(matchId) || matchId <= 0) {
 		throw new OpenDotaError('invalid-input', 'OpenDota match id must be a positive integer.');
+	}
+}
+
+function assertHeroId(heroId: number): void {
+	if (!Number.isSafeInteger(heroId) || heroId <= 0) {
+		throw new OpenDotaError('invalid-input', 'OpenDota hero id must be a positive integer.');
 	}
 }

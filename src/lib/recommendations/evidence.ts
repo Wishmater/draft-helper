@@ -61,6 +61,37 @@ export interface EvidenceTeamHero {
 	lastBanAt?: string;
 }
 
+/** One planned-hero matchup row: how often the planned hero beat the enemy. */
+export interface EvidenceMatchupRow {
+	plannedHeroId: number;
+	enemyHeroId: number;
+	games: number;
+	wins: number;
+}
+
+/**
+ * A hero's overall public performance, used only to derive the baseline both
+ * sides of a matchup are expected to produce. Not a prediction for one game.
+ */
+export interface EvidenceHeroBaseline {
+	heroId: number;
+	games: number;
+	wins: number;
+}
+
+/**
+ * Matchup evidence for the active planned heroes. Rows are filtered to enemy
+ * heroes that already appear in the opponent's team/player evidence, so the
+ * protect engine never invents an opponent candidate from a matchup table.
+ */
+export interface EvidenceMatchupData {
+	rows: EvidenceMatchupRow[];
+	baselines: EvidenceHeroBaseline[];
+	fetchedAt: string;
+	stale: boolean;
+	warnings: string[];
+}
+
 export interface ReportEvidence {
 	contextSourceId?: string;
 	contextName?: string;
@@ -68,8 +99,10 @@ export interface ReportEvidence {
 	opponentTeamName?: string;
 	team: EvidenceTeamHero[];
 	players: EvidencePlayer[];
+	/** Present when the request supplied active planned hero ids. */
+	matchups?: EvidenceMatchupData;
 	fetchedAt: string;
-	/** True when at least one pub response was served from stale cache. */
+	/** True when at least one pub or matchup response was served from stale cache. */
 	stale: boolean;
 	warnings: string[];
 }
@@ -90,5 +123,10 @@ export interface EvidenceRequest {
 	ownTeamSourceId?: string;
 	opponentTeamSourceId?: string;
 	opponentTeamName?: string;
+	/**
+	 * Distinct, currently active planned hero ids. Matchup rows are fetched
+	 * only for these heroes; omitting the field skips matchup fetching entirely.
+	 */
+	plannedHeroIds?: number[];
 	players: EvidenceRequestPlayer[];
 }

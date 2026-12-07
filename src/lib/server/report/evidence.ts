@@ -18,7 +18,10 @@ import type {
 } from '../../domain/league';
 import type { DraftPosition } from '../../domain/types';
 import type {
+	EvidenceHeroBaseline,
 	EvidenceHeroSample,
+	EvidenceMatchupData,
+	EvidenceMatchupRow,
 	EvidencePlayer,
 	EvidenceRequest,
 	EvidenceRequestPlayer,
@@ -37,6 +40,8 @@ import {
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_PLAYERS = 20;
+/** Five pools of five would already be 25 distinct matchup tables. */
+const MAX_PLANNED_HEROES = 25;
 
 export class EvidenceInputError extends Error {
 	constructor(message: string) {
@@ -61,6 +66,7 @@ export function validateEvidenceRequest(value: unknown): EvidenceRequest {
 	const opponentTeamSourceId = optionalId(value.opponentTeamSourceId, 'opponentTeamSourceId');
 	const contextName = optionalText(value.contextName, 'contextName');
 	const opponentTeamName = optionalText(value.opponentTeamName, 'opponentTeamName');
+	const plannedHeroIds = optionalHeroIds(value.plannedHeroIds);
 
 	if (!Array.isArray(value.players)) {
 		throw new EvidenceInputError('The players field must be an array.');
@@ -104,6 +110,7 @@ export function validateEvidenceRequest(value: unknown): EvidenceRequest {
 		...(ownTeamSourceId ? { ownTeamSourceId } : {}),
 		...(opponentTeamSourceId ? { opponentTeamSourceId } : {}),
 		...(opponentTeamName ? { opponentTeamName } : {}),
+		...(plannedHeroIds ? { plannedHeroIds } : {}),
 		players
 	};
 }
@@ -164,6 +171,12 @@ export async function buildReportEvidence(
 		players.push(result.player);
 	}
 
+	const matchups = await collectMatchupEvidence(input, team, players, options, now);
+	if (matchups) {
+		if (matchups.stale) stale = true;
+		warnings.push(...matchups.warnings);
+	}
+
 	return {
 		...(input.contextSourceId ? { contextSourceId: input.contextSourceId } : {}),
 		...(contextName ? { contextName } : {}),
@@ -171,8 +184,126 @@ export async function buildReportEvidence(
 		...(opponentTeamName ? { opponentTeamName } : {}),
 		team,
 		players,
+		...(matchups ? { matchups } : {}),
 		fetchedAt: now.toISOString(),
 		stale,
+		warnings
+	};
+}
+
+/**
+ * Fetches matchup tables for active planned heroes only, then filters each
+ * table to heroes the opponent has actually appeared on in the supplied
+ * evidence. The shared hero-stat table supplies the general-strength baseline,
+ * so a weak planned hero is not treated as countered by every opponent.
+ *
+ * A baseline failure skips matchup fetching entirely: without it every row
+ * would be one-sided noise. A single matchup failure keeps the other planned
+ * heroes and adds a warning. The manual report is built separately.
+ */
+async function collectMatchupEvidence(
+	input: EvidenceRequest,
+	team: readonly EvidenceTeamHero[],
+	players: readonly EvidencePlayer[],
+	options: EvidenceBuildOptions,
+	now: Date
+): Promise<EvidenceMatchupData | undefined> {
+	if (input.plannedHeroIds === undefined) return undefined;
+
+	const warnings: string[] = [];
+	const plannedHeroIds = [...new Set(input.plannedHeroIds)].sort((a, b) => a - b);
+	const candidateHeroIds = new Set<number>();
+	for (const sample of team) candidateHeroIds.add(sample.heroId);
+	for (const player of players) {
+		if (player.side !== 'opponent') continue;
+		for (const sample of player.league) candidateHeroIds.add(sample.heroId);
+		for (const sample of player.pub) candidateHeroIds.add(sample.heroId);
+	}
+
+	if (plannedHeroIds.length === 0) {
+		warnings.push('No active planned hero ids were supplied, so matchup data was not fetched.');
+		return { rows: [], baselines: [], fetchedAt: now.toISOString(), stale: false, warnings };
+	}
+	if (candidateHeroIds.size === 0) {
+		warnings.push(
+			'No opponent team/player hero evidence is available, so matchup rows were not requested.'
+		);
+		return { rows: [], baselines: [], fetchedAt: now.toISOString(), stale: false, warnings };
+	}
+
+	let baselines: EvidenceHeroBaseline[];
+	let statsStale: boolean;
+	try {
+		const stats = await options.openDota.getHeroStats();
+		statsStale = stats.stale;
+		baselines = stats.heroes.map((hero) => ({
+			heroId: hero.heroId,
+			games: hero.games,
+			wins: hero.wins
+		}));
+		if (stats.stale) {
+			warnings.push('Hero-strength baselines came from a stale 24-hour cache row.');
+		}
+	} catch (error) {
+		warnings.push(
+			`Hero-strength baselines could not be loaded (${describeError(error)}); data-derived protect bans were skipped to avoid treating a weak hero as countered by everyone.`
+		);
+		return { rows: [], baselines: [], fetchedAt: now.toISOString(), stale: false, warnings };
+	}
+
+	const baselineIds = new Set(baselines.map((baseline) => baseline.heroId));
+	const missingBaseline = plannedHeroIds.filter((heroId) => !baselineIds.has(heroId));
+	if (missingBaseline.length > 0) {
+		warnings.push(
+			`No public hero-strength baseline was returned for planned hero id(s) ${missingBaseline.join(', ')}; their matchup rows cannot be adjusted.`
+		);
+	}
+
+	const rows: EvidenceMatchupRow[] = [];
+	let matchupStale = false;
+	for (const plannedHeroId of plannedHeroIds) {
+		let result: Awaited<ReturnType<OpenDotaProvider['getHeroMatchups']>>;
+		try {
+			result = await options.openDota.getHeroMatchups(plannedHeroId);
+		} catch (error) {
+			warnings.push(
+				`Matchups for planned hero id ${plannedHeroId} could not be loaded (${describeError(error)}); other evidence is unchanged.`
+			);
+			continue;
+		}
+
+		if (result.stale) {
+			matchupStale = true;
+			warnings.push(
+				`Matchups for planned hero id ${plannedHeroId} came from a stale 24-hour cache row.`
+			);
+		}
+		if (result.skipped > 0) {
+			warnings.push(
+				`OpenDota skipped ${result.skipped} malformed matchup row(s) for planned hero id ${plannedHeroId}.`
+			);
+		}
+
+		for (const matchup of result.matchups) {
+			if (matchup.enemyHeroId === plannedHeroId) continue;
+			if (!candidateHeroIds.has(matchup.enemyHeroId)) continue;
+			rows.push({
+				plannedHeroId,
+				enemyHeroId: matchup.enemyHeroId,
+				games: matchup.games,
+				wins: matchup.wins
+			});
+		}
+	}
+
+	const usedBaselineIds = new Set<number>([...plannedHeroIds, ...candidateHeroIds]);
+	const relevantBaselines = baselines.filter((baseline) => usedBaselineIds.has(baseline.heroId));
+
+	return {
+		rows,
+		baselines: relevantBaselines,
+		fetchedAt: now.toISOString(),
+		stale: statsStale || matchupStale,
 		warnings
 	};
 }
@@ -433,6 +564,31 @@ function optionalPositiveInteger(value: unknown): number | undefined {
 		throw new EvidenceInputError('openDotaAccountId must be a positive integer.');
 	}
 	return value;
+}
+
+function optionalHeroIds(value: unknown): number[] | undefined {
+	if (value === undefined || value === null) return undefined;
+	if (!Array.isArray(value)) {
+		throw new EvidenceInputError('plannedHeroIds must be an array of hero ids.');
+	}
+	if (value.length > MAX_PLANNED_HEROES) {
+		throw new EvidenceInputError(
+			`At most ${MAX_PLANNED_HEROES} planned hero ids can be requested at once.`
+		);
+	}
+
+	const ids: number[] = [];
+	const seen = new Set<number>();
+	for (const raw of value) {
+		if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw <= 0) {
+			throw new EvidenceInputError('Each planned hero id must be a positive integer.');
+		}
+		if (seen.has(raw)) continue;
+		seen.add(raw);
+		ids.push(raw);
+	}
+
+	return ids;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

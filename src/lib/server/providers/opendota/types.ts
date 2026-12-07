@@ -94,3 +94,44 @@ export interface HeroConstantsResult extends ParsedHeroConstants {
 	fetchedAt: string;
 	stale: boolean;
 }
+
+/** One enemy row from `/heroes/{hero_id}/matchups`. */
+export interface OpenDotaHeroMatchup {
+	enemyHeroId: number;
+	/** Games where the requested hero and this enemy were on opposite teams. */
+	games: number;
+	/** Games the requested hero won. */
+	wins: number;
+}
+
+export interface ParsedHeroMatchups {
+	heroId: number;
+	matchups: OpenDotaHeroMatchup[];
+	skipped: number;
+}
+
+/** The public overall strength baseline used to normalize matchup results. */
+export interface OpenDotaHeroBaseline {
+	heroId: number;
+	/** Public matchmaking picks. */
+	games: number;
+	/** Public matchmaking wins. */
+	wins: number;
+}
+
+export interface ParsedHeroStats {
+	heroes: OpenDotaHeroBaseline[];
+	skipped: number;
+}
+
+/** Matchups plus cache freshness metadata. */
+export interface HeroMatchupsResult extends ParsedHeroMatchups {
+	fetchedAt: string;
+	stale: boolean;
+}
+
+/** Hero-strength baselines plus cache freshness metadata. */
+export interface HeroStatsResult extends ParsedHeroStats {
+	fetchedAt: string;
+	stale: boolean;
+}

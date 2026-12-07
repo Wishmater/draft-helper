@@ -7,13 +7,14 @@ architecture plan lives in [plan.md](https://github.com/Wishmater/draft-helper/b
 
 Foundation, GGD2L parser spike, the complete manual report workflow, the shared
 provider cache, the Task 06A one-ID GGD2L roster import, Task 06B durable league
-history, and Task 07 evidence-assisted preferences and danger bans. This build
-contains the SvelteKit application shell, the Tailwind design tokens, normalized
-domain types, a tested HTML parser for public GGD2L player, team, and match pages,
-a versioned local workspace schema, a typed OpenDota client with
-validation/timeouts/rate-limit handling, and a PostgreSQL + Drizzle store for
-both refetchable provider pages and durable league records. Local development
-uses persistent PGlite; Vercel uses Neon.
+history, Task 07 evidence-assisted preferences and danger bans, and Task 08
+baseline-adjusted matchup protect bans. This build contains the SvelteKit
+application shell, the Tailwind design tokens, normalized domain types, a tested
+HTML parser for public GGD2L player, team, and match pages, a versioned local
+workspace schema, a typed OpenDota client with validation/timeouts/rate-limit
+handling, and a PostgreSQL + Drizzle store for both refetchable provider pages
+and durable league records. Local development uses persistent PGlite; Vercel
+uses Neon.
 
 The home page remains a no-login workspace. It stores global player identities,
 competition contexts, team-specific memberships and positions, ordered per-player
@@ -22,8 +23,8 @@ protect bans, overrides, notes, and browser-local persistence. One explicit GGD2
 import fills both current rosters and source IDs. A narrow server-side sync can
 then store complete league games, participants, results, and ordered pick/ban
 actions in PGlite/Neon. An explicit evidence refresh then adds history-based
-preference supplements and ranked danger bans without changing manual order.
-Protect-matchup scoring, accounts, and live drafting remain out of scope.
+preference supplements, ranked danger bans, and matchup-derived protect bans
+without changing manual order. Accounts and live drafting remain out of scope.
 
 ## Development
 
@@ -171,6 +172,22 @@ Task 07 adds a pure recommendation layer on top of the manual workspace:
   league/pub games, wins, recency, confidence, player/team explanations, and
   low-sample or role warnings. A hero already manually scouted is not duplicated
   as a data ban.
+- Task 08 adds data-derived protect bans. The request also carries the distinct
+  active planned hero ids, so OpenDota matchup tables and the shared
+  `/heroStats` baseline are fetched only for planned heroes and cached for 24
+  hours. Each matchup is compared with a log5 baseline derived from both heroes'
+  public win shares; a generally weak planned hero therefore does not make every
+  opponent look like a counter. The deviation is shrunk by the sample factor
+  `games / (games + 200)`, then multiplied by the candidate's Task 07 pick
+  likelihood (current-team picks plus player comfort) and the planned
+  preference's order importance. Matchup tables are filtered to heroes already
+  present in opponent evidence.
+- Manual counters keep their user order and always precede matchup counters.
+  Data counters show their planned hero, games, observed versus expected sample
+  win share, adjusted deviation, opponent likelihood, confidence, and
+  low-sample warnings. A manual override hides only the matching data counter;
+  it never removes a manual rule. Missing baseline or matchup data leaves the
+  manual protect report untouched.
 - If the database or OpenDota fails, the route returns a warning/error and the
   manual report remains usable. The provider still serves stale cached pub
   history with its original timestamp when upstream is unavailable.
@@ -244,7 +261,7 @@ durable league history or enforce the shared allowance.
 
 ### OpenDota (public match data)
 
-- **Used for:** recent public match history, one linked match's players/draft/result, and hero constants through public endpoints. The current client uses no API key or account.
+- **Used for:** recent public match history, one linked match's players/draft/result, hero constants, per-hero matchup tables for active planned picks, and the public hero-strength baseline through public endpoints. The current client uses no API key or account.
 - **Limits:** unauthenticated usage is about 60 requests/minute and 3,000 requests/day. Provider caching and stale fallback exist to stay within that budget.
 - **Limitations:** private or sparse profiles may return little or no match history, which can limit scouting but never blocks manual workspaces.
 
@@ -265,7 +282,8 @@ durable league history or enforce the shared allowance.
 
 - GGD2L player/team/match pages are fresh for 15 minutes.
 - Player match windows and OpenDota match details are fresh for 6 hours; hero
-  constants are fresh for 7 days.
+  constants are fresh for 7 days. Hero matchup tables and the shared hero-strength
+  baseline are fresh for 24 hours or until the data patch changes.
 - Durable league matches with stored draft actions are skipped on re-sync, so the
   OpenDota cache is a fallback rather than the primary history store.
 - Repeated fresh requests are served from the cache. Concurrent requests for the

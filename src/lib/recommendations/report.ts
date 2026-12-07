@@ -20,12 +20,16 @@ import type { ReportEvidence } from './evidence';
 import {
 	buildDangerRecommendations,
 	buildPreferenceSupplements,
+	buildProtectRecommendations,
 	type DangerRecommendation,
-	type PreferenceSupplement
+	type PlannedPreferenceRef,
+	type PreferenceSupplement,
+	type ProtectRecommendation
 } from './history';
 import {
 	resolveCounterRules,
 	resolvePickPreferences,
+	type MatchupCounter,
 	type ResolvedCounterRule,
 	type ResolvedPickPreference
 } from './manual';
@@ -60,6 +64,8 @@ export interface ManualDangerBan {
 export interface ManualProtectCounter extends ResolvedCounterRule {
 	/** Back-reference to the stored manual counter row. */
 	ruleId: string;
+	/** Matchup figures and explanation for a data-derived counter. */
+	evidence?: ProtectRecommendation;
 }
 
 export interface ManualProtectGroup {
@@ -146,7 +152,38 @@ export function buildManualReport(workspace: Workspace, evidence?: ReportEvidenc
 		}
 	}
 
-	const resolvedCounters = resolveCounterRules(workspace.counterRules, workspace.counterOverrides);
+	const plannedRefs: PlannedPreferenceRef[] = plannedPicks.flatMap((pool) =>
+		pool.heroes.map((hero) => ({
+			heroId: hero.heroId,
+			playerId: pool.player.id,
+			playerName: pool.player.name,
+			...(pool.membership.position !== undefined ? { position: pool.membership.position } : {}),
+			order: hero.order,
+			source: hero.source
+		}))
+	);
+	const protectRecommendations = evidence
+		? buildProtectRecommendations(evidence, plannedRefs, dangerRecommendations)
+		: [];
+	const protectByKey = new Map(
+		protectRecommendations.map((recommendation) => [
+			protectKey(recommendation.plannedHeroId, recommendation.enemyHeroId),
+			recommendation
+		])
+	);
+	const matchupCounters: MatchupCounter[] = protectRecommendations.map((recommendation) => ({
+		plannedHeroId: recommendation.plannedHeroId,
+		plannedHeroName: recommendation.plannedHeroName,
+		enemyHeroId: recommendation.enemyHeroId,
+		enemyHeroName: recommendation.enemyHeroName,
+		note: recommendation.explanation
+	}));
+
+	const resolvedCounters = resolveCounterRules(
+		workspace.counterRules,
+		workspace.counterOverrides,
+		matchupCounters
+	);
 	const groups = new Map<number, ManualProtectCounter[]>();
 
 	for (const counter of resolvedCounters) {
@@ -154,11 +191,16 @@ export function buildManualReport(workspace: Workspace, evidence?: ReportEvidenc
 			(rule) =>
 				rule.plannedHeroId === counter.plannedHeroId && rule.enemyHeroId === counter.enemyHeroId
 		);
+		const dataEvidence =
+			counter.source === 'matchup'
+				? protectByKey.get(protectKey(counter.plannedHeroId, counter.enemyHeroId))
+				: undefined;
 		const item: ManualProtectCounter = {
 			...counter,
 			plannedHeroName: heroDisplayName(counter.plannedHeroId, counter.plannedHeroName),
 			enemyHeroName: heroDisplayName(counter.enemyHeroId, counter.enemyHeroName),
-			ruleId: stored?.id ?? `counter-${counter.plannedHeroId}-${counter.enemyHeroId}`
+			ruleId: stored?.id ?? `counter-${counter.plannedHeroId}-${counter.enemyHeroId}`,
+			...(dataEvidence ? { evidence: dataEvidence } : {})
 		};
 
 		const group = groups.get(counter.plannedHeroId);
@@ -174,8 +216,10 @@ export function buildManualReport(workspace: Workspace, evidence?: ReportEvidenc
 		}))
 		.sort(
 			(a, b) =>
+				manualGroupRank(a.counters) - manualGroupRank(b.counters) ||
 				(heroRanks.get(a.plannedHeroId) ?? Number.MAX_SAFE_INTEGER) -
-				(heroRanks.get(b.plannedHeroId) ?? Number.MAX_SAFE_INTEGER)
+					(heroRanks.get(b.plannedHeroId) ?? Number.MAX_SAFE_INTEGER) ||
+				a.plannedHeroId - b.plannedHeroId
 		);
 
 	return {
@@ -248,4 +292,13 @@ function buildPlayerReport(
 
 function dangerKey(playerId: string, heroId: number): string {
 	return `${playerId}\u0000${heroId}`;
+}
+
+function protectKey(plannedHeroId: number, enemyHeroId: number): string {
+	return `${plannedHeroId}\u0000${enemyHeroId}`;
+}
+
+/** Groups with manual rules come before data-only groups. */
+function manualGroupRank(counters: readonly ManualProtectCounter[]): number {
+	return counters.some((counter) => counter.source === 'manual') ? 0 : 1;
 }

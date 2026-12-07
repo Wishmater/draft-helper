@@ -59,14 +59,39 @@ function createClient(overrides: Partial<OpenDotaClientLike> = {}) {
 			skipped: 0
 		})
 	);
+	const getHeroMatchups = vi.fn((heroId: number) =>
+		Promise.resolve({
+			heroId,
+			matchups: [{ enemyHeroId: 2, games: 42, wins: 21 }],
+			skipped: 0
+		})
+	);
+	const getHeroStats = vi.fn(() =>
+		Promise.resolve({
+			heroes: [
+				{ heroId: 10, games: 1000, wins: 520 },
+				{ heroId: 2, games: 1000, wins: 480 }
+			],
+			skipped: 0
+		})
+	);
 	const client: OpenDotaClientLike = {
 		getPlayerMatches,
 		getMatchDetails,
 		getHeroConstants,
+		getHeroMatchups,
+		getHeroStats,
 		...overrides
 	};
 
-	return { client, getPlayerMatches, getMatchDetails, getHeroConstants };
+	return {
+		client,
+		getPlayerMatches,
+		getMatchDetails,
+		getHeroConstants,
+		getHeroMatchups,
+		getHeroStats
+	};
 }
 
 describe('DefaultOpenDotaProvider', () => {
@@ -222,6 +247,83 @@ describe('DefaultOpenDotaProvider', () => {
 		]);
 		expect(constants.fetchedAt).toBe(T0.toISOString());
 		expect(constants.stale).toBe(false);
+	});
+
+	it('caches matchup tables per planned hero for 24 hours', async () => {
+		let now = T0;
+		const { client, getHeroMatchups } = createClient();
+		const provider = new DefaultOpenDotaProvider({
+			client,
+			cache: createMemoryCacheStore(),
+			now: () => now
+		});
+
+		const first = await provider.getHeroMatchups(10);
+		const second = await provider.getHeroMatchups(10);
+		now = T1;
+		const stillFresh = await provider.getHeroMatchups(10);
+
+		expect(first.matchups).toEqual([{ enemyHeroId: 2, games: 42, wins: 21 }]);
+		expect(first.fetchedAt).toBe(T0.toISOString());
+		expect(second.stale).toBe(false);
+		expect(stillFresh.fetchedAt).toBe(T0.toISOString());
+		expect(getHeroMatchups).toHaveBeenCalledTimes(1);
+		expect(getHeroMatchups).toHaveBeenCalledWith(10);
+	});
+
+	it('caches hero-strength baselines separately from matchup tables', async () => {
+		const { client, getHeroStats, getHeroMatchups } = createClient();
+		const provider = new DefaultOpenDotaProvider({
+			client,
+			cache: createMemoryCacheStore(),
+			now: () => T0
+		});
+
+		const first = await provider.getHeroStats();
+		const second = await provider.getHeroStats();
+		await provider.getHeroMatchups(10);
+
+		expect(first.heroes).toEqual([
+			{ heroId: 10, games: 1000, wins: 520 },
+			{ heroId: 2, games: 1000, wins: 480 }
+		]);
+		expect(second.fetchedAt).toBe(T0.toISOString());
+		expect(getHeroStats).toHaveBeenCalledTimes(1);
+		expect(getHeroMatchups).toHaveBeenCalledTimes(1);
+	});
+
+	it('serves stale matchup data when the 24-hour row has expired and upstream fails', async () => {
+		let now = T0;
+		const getHeroMatchups = vi
+			.fn<OpenDotaClientLike['getHeroMatchups']>()
+			.mockResolvedValueOnce({
+				heroId: 10,
+				matchups: [{ enemyHeroId: 2, games: 42, wins: 21 }],
+				skipped: 0
+			})
+			.mockRejectedValueOnce(new Error('rate limited'));
+		const { client } = createClient({ getHeroMatchups });
+		const provider = new DefaultOpenDotaProvider({
+			client,
+			cache: createMemoryCacheStore(),
+			now: () => now
+		});
+
+		await provider.getHeroMatchups(10);
+		now = LATER;
+		const stale = await provider.getHeroMatchups(10);
+
+		expect(stale.stale).toBe(true);
+		expect(stale.fetchedAt).toBe(T0.toISOString());
+		expect(stale.matchups[0]?.games).toBe(42);
+	});
+
+	it('rejects an invalid hero id before touching the client', async () => {
+		const { client, getHeroMatchups } = createClient();
+		const provider = new DefaultOpenDotaProvider({ client, cache: createMemoryCacheStore() });
+
+		await expect(provider.getHeroMatchups(0)).rejects.toMatchObject({ code: 'invalid-input' });
+		expect(getHeroMatchups).not.toHaveBeenCalled();
 	});
 
 	it.each(['{}', '[]'])(

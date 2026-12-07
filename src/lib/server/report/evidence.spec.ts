@@ -2,8 +2,8 @@ import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { drizzle } from 'drizzle-orm/pglite';
 import { migrate } from 'drizzle-orm/pglite/migrator';
-import { describe, expect, it } from 'vitest';
-import { createMemoryCacheStore } from '../storage/db/cache-store';
+import { describe, expect, it, vi } from 'vitest';
+import { createDatabaseCacheStore, createMemoryCacheStore } from '../storage/db/cache-store';
 import { createLeagueRepository } from '../storage/db/league-repository';
 import * as schema from '../storage/db/schema';
 import {
@@ -121,7 +121,7 @@ async function seedLeague(db: Awaited<ReturnType<typeof openDatabase>>['db']) {
 	return { context, ourTeam, oppTeam };
 }
 
-function fakeClient(): OpenDotaClientLike {
+function fakeClient(overrides: Partial<OpenDotaClientLike> = {}): OpenDotaClientLike {
 	return {
 		getPlayerMatches: () =>
 			Promise.resolve({
@@ -150,7 +150,27 @@ function fakeClient(): OpenDotaClientLike {
 				skipped: 0
 			}),
 		getMatchDetails: () => Promise.reject(new Error('not used')),
-		getHeroConstants: () => Promise.reject(new Error('not used'))
+		getHeroConstants: () => Promise.reject(new Error('not used')),
+		getHeroMatchups: (heroId) =>
+			Promise.resolve({
+				heroId,
+				matchups: [
+					{ enemyHeroId: 30, games: 400, wins: 120 },
+					{ enemyHeroId: 99, games: 400, wins: 120 }
+				],
+				skipped: 0
+			}),
+		getHeroStats: () =>
+			Promise.resolve({
+				heroes: [
+					{ heroId: 10, games: 10_000, wins: 4_400 },
+					{ heroId: 11, games: 10_000, wins: 4_400 },
+					{ heroId: 30, games: 10_000, wins: 5_600 },
+					{ heroId: 99, games: 10_000, wins: 5_600 }
+				],
+				skipped: 0
+			}),
+		...overrides
 	};
 }
 
@@ -302,7 +322,9 @@ describe('buildReportEvidence', () => {
 			const failing: OpenDotaProvider = {
 				getPlayerHeroHistory: () => Promise.reject(new Error('private profile')),
 				getMatchDetails: () => Promise.reject(new Error('not used')),
-				getHeroConstants: () => Promise.reject(new Error('not used'))
+				getHeroConstants: () => Promise.reject(new Error('not used')),
+				getHeroMatchups: () => Promise.reject(new Error('not used')),
+				getHeroStats: () => Promise.reject(new Error('not used'))
 			};
 
 			const evidence = await buildReportEvidence(
@@ -355,7 +377,9 @@ describe('buildReportEvidence', () => {
 						stale: false
 					}),
 				getMatchDetails: () => Promise.reject(new Error('not used')),
-				getHeroConstants: () => Promise.reject(new Error('not used'))
+				getHeroConstants: () => Promise.reject(new Error('not used')),
+				getHeroMatchups: () => Promise.reject(new Error('not used')),
+				getHeroStats: () => Promise.reject(new Error('not used'))
 			};
 
 			const evidence = await buildReportEvidence(
@@ -379,6 +403,162 @@ describe('buildReportEvidence', () => {
 		} finally {
 			await client.close();
 		}
+	});
+
+	it('fetches matchups only for distinct active planned heroes and reuses the 24-hour cache', async () => {
+		const { client, db } = await openDatabase();
+		try {
+			await seedLeague(db);
+			const base = fakeClient();
+			const getHeroMatchups = vi.fn((heroId: number) => base.getHeroMatchups(heroId));
+			const provider = new DefaultOpenDotaProvider({
+				client: fakeClient({ getHeroMatchups }),
+				cache: createDatabaseCacheStore(db),
+				now: () => T0
+			});
+			const request = {
+				contextSourceId: 'season-a',
+				opponentTeamSourceId: 'opp-team',
+				plannedHeroIds: [10, 10, 11],
+				players: [
+					{
+						playerId: 'opp-1',
+						side: 'opponent' as const,
+						name: 'Opp Player',
+						position: 2 as const,
+						teamSourceId: 'opp-team',
+						openDotaAccountId: 2000
+					}
+				]
+			};
+
+			const first = await buildReportEvidence(request, {
+				db,
+				openDota: provider,
+				now: () => T0
+			});
+			const second = await buildReportEvidence(request, {
+				db,
+				openDota: provider,
+				now: () => T0
+			});
+
+			expect(getHeroMatchups.mock.calls.map(([heroId]) => heroId)).toEqual([10, 11]);
+			expect(first.matchups?.rows.map((row) => [row.plannedHeroId, row.enemyHeroId])).toEqual([
+				[10, 30],
+				[11, 30]
+			]);
+			expect(first.matchups?.rows.some((row) => row.enemyHeroId === 99)).toBe(false);
+			expect(second.matchups?.rows).toEqual(first.matchups?.rows);
+			expect(second.matchups?.stale).toBe(false);
+		} finally {
+			await client.close();
+		}
+	});
+
+	it('skips matchup fetching when baselines fail and keeps other evidence intact', async () => {
+		const { client, db } = await openDatabase();
+		try {
+			await seedLeague(db);
+			const base = fakeClient();
+			const getHeroMatchups = vi.fn((heroId: number) => base.getHeroMatchups(heroId));
+			const provider = new DefaultOpenDotaProvider({
+				client: fakeClient({
+					getHeroMatchups,
+					getHeroStats: () => Promise.reject(new Error('stats unavailable'))
+				}),
+				cache: createMemoryCacheStore(),
+				now: () => T0
+			});
+
+			const evidence = await buildReportEvidence(
+				{
+					contextSourceId: 'season-a',
+					opponentTeamSourceId: 'opp-team',
+					plannedHeroIds: [10],
+					players: [
+						{
+							playerId: 'opp-1',
+							side: 'opponent',
+							name: 'Opp Player',
+							position: 2,
+							teamSourceId: 'opp-team',
+							openDotaAccountId: 2000
+						}
+					]
+				},
+				{ db, openDota: provider, now: () => T0 }
+			);
+
+			expect(evidence.matchups?.rows).toEqual([]);
+			expect(evidence.matchups?.baselines).toEqual([]);
+			expect(getHeroMatchups).not.toHaveBeenCalled();
+			expect(evidence.team.length).toBeGreaterThan(0);
+			expect(evidence.players[0]?.league).toHaveLength(1);
+			expect(evidence.warnings.join(' ')).toContain('baselines could not be loaded');
+		} finally {
+			await client.close();
+		}
+	});
+
+	it('warns and keeps team/player evidence when one matchup fetch fails', async () => {
+		const { client, db } = await openDatabase();
+		try {
+			await seedLeague(db);
+			const getHeroMatchups = vi.fn((heroId: number) =>
+				heroId === 11
+					? Promise.reject(new Error('matchup table unavailable'))
+					: fakeClient().getHeroMatchups(heroId)
+			);
+			const provider = new DefaultOpenDotaProvider({
+				client: fakeClient({ getHeroMatchups }),
+				cache: createMemoryCacheStore(),
+				now: () => T0
+			});
+
+			const evidence = await buildReportEvidence(
+				{
+					contextSourceId: 'season-a',
+					opponentTeamSourceId: 'opp-team',
+					plannedHeroIds: [10, 11],
+					players: [
+						{
+							playerId: 'opp-1',
+							side: 'opponent',
+							name: 'Opp Player',
+							position: 2,
+							teamSourceId: 'opp-team',
+							openDotaAccountId: 2000
+						}
+					]
+				},
+				{ db, openDota: provider, now: () => T0 }
+			);
+
+			expect(evidence.matchups?.rows.map((row) => row.plannedHeroId)).toEqual([10]);
+			expect(evidence.team.length).toBeGreaterThan(0);
+			expect(evidence.players[0]?.league).toHaveLength(1);
+			expect(evidence.warnings.join(' ')).toContain(
+				'Matchups for planned hero id 11 could not be loaded'
+			);
+		} finally {
+			await client.close();
+		}
+	});
+
+	it('validates planned hero ids and deduplicates them', () => {
+		expect(
+			validateEvidenceRequest({ plannedHeroIds: [10, 10, 11], players: [] }).plannedHeroIds
+		).toEqual([10, 11]);
+		expect(() => validateEvidenceRequest({ plannedHeroIds: [0], players: [] })).toThrow(
+			/planned hero id/
+		);
+		expect(() =>
+			validateEvidenceRequest({
+				plannedHeroIds: Array.from({ length: 26 }, (_, i) => i + 1),
+				players: []
+			})
+		).toThrow(/At most 25/);
 	});
 
 	it('validates ids, sides, positions, and account ids', () => {

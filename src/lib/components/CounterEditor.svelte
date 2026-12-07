@@ -5,6 +5,7 @@
 	import HeroSelect from './HeroSelect.svelte';
 	import {
 		badgeDangerClass,
+		badgeInfoClass,
 		badgeManualClass,
 		buttonPrimaryClass,
 		buttonSecondaryClass,
@@ -39,6 +40,20 @@
 
 	const plannedHeroIds = $derived(plannedOptions.map((hero) => hero.id));
 	const dangerHeroIds = $derived(report.dangerBans.map((ban) => ban.heroId));
+	const manualCounterCount = $derived(
+		report.protectGroups.reduce(
+			(total, group) =>
+				total + group.counters.filter((counter) => counter.source === 'manual').length,
+			0
+		)
+	);
+	const dataCounterCount = $derived(
+		report.protectGroups.reduce(
+			(total, group) =>
+				total + group.counters.filter((counter) => counter.source === 'matchup').length,
+			0
+		)
+	);
 
 	let plannedHeroId = $state<number | ''>('');
 	let enemyHeroId = $state<number | ''>('');
@@ -94,11 +109,15 @@
 				Manual counter rules
 			</h3>
 			<p class="mt-1 max-w-2xl text-xs leading-relaxed text-muted">
-				Manual counters are listed ahead of any future data. Order each enemy counter against the
-				planned pick it threatens. Manual rules are never removed by an override.
+				Manual counters are listed first, in your order, against the planned pick they threaten.
+				Data-derived matchup counters follow with their games, adjusted deviation, and opponent
+				likelihood. Manual rules are never removed by an override.
 			</p>
 		</div>
-		<span class={badgeManualClass}>Manual rules first</span>
+		<div class="flex flex-wrap gap-1.5">
+			<span class={badgeManualClass}>{manualCounterCount} manual</span>
+			<span class={badgeInfoClass}>{dataCounterCount} matchup data</span>
+		</div>
 	</div>
 
 	{#if plannedOptions.length === 0}
@@ -161,7 +180,10 @@
 						<h4 class="font-display text-base tracking-wide text-ink uppercase">
 							Protect {group.plannedHeroName}
 						</h4>
-						<span class={badgeManualClass}>{group.counters.length} counters</span>
+						<span class={badgeManualClass}>
+							{group.counters.filter((counter) => counter.source === 'manual').length} manual ·
+							{group.counters.filter((counter) => counter.source === 'matchup').length} data
+						</span>
 						{#if !plannedHeroIds.includes(group.plannedHeroId)}
 							<span class="rounded-full border border-line px-2 py-0.5 text-[0.62rem] text-muted">
 								Not in current picks
@@ -189,48 +211,85 @@
 										<span class={badgeDangerClass}>Also danger ban</span>
 									{/if}
 
-									<div class="flex items-center gap-1">
-										<button
-											type="button"
-											class={iconButtonClass}
-											disabled={index === 0}
-											aria-label={`Move ${counter.enemyHeroName} counter up against ${group.plannedHeroName}`}
-											onclick={() => store.moveCounterRule(counter.ruleId, 'up')}
-										>
-											<span aria-hidden="true">↑</span>
-										</button>
-										<button
-											type="button"
-											class={iconButtonClass}
-											disabled={index === group.counters.length - 1}
-											aria-label={`Move ${counter.enemyHeroName} counter down against ${group.plannedHeroName}`}
-											onclick={() => store.moveCounterRule(counter.ruleId, 'down')}
-										>
-											<span aria-hidden="true">↓</span>
-										</button>
-										<button
-											type="button"
-											class={iconButtonClass}
-											aria-label={`Remove ${counter.enemyHeroName} counter against ${group.plannedHeroName}`}
-											onclick={() => store.removeCounterRule(counter.ruleId)}
-										>
-											<span aria-hidden="true">×</span>
-										</button>
-									</div>
+									{#if counter.source === 'manual'}
+										<div class="flex items-center gap-1">
+											<button
+												type="button"
+												class={iconButtonClass}
+												disabled={index === 0}
+												aria-label={`Move ${counter.enemyHeroName} counter up against ${group.plannedHeroName}`}
+												onclick={() => store.moveCounterRule(counter.ruleId, 'up')}
+											>
+												<span aria-hidden="true">↑</span>
+											</button>
+											<button
+												type="button"
+												class={iconButtonClass}
+												disabled={index === group.counters.length - 1}
+												aria-label={`Move ${counter.enemyHeroName} counter down against ${group.plannedHeroName}`}
+												onclick={() => store.moveCounterRule(counter.ruleId, 'down')}
+											>
+												<span aria-hidden="true">↓</span>
+											</button>
+											<button
+												type="button"
+												class={iconButtonClass}
+												aria-label={`Remove ${counter.enemyHeroName} counter against ${group.plannedHeroName}`}
+												onclick={() => store.removeCounterRule(counter.ruleId)}
+											>
+												<span aria-hidden="true">×</span>
+											</button>
+										</div>
+									{:else}
+										<div class="flex flex-wrap items-center gap-1.5">
+											{#if counter.evidence}
+												<span class={badgeManualClass}>
+													{counter.evidence.confidence} sample
+												</span>
+											{/if}
+											<button
+												type="button"
+												class={buttonSecondaryClass}
+												aria-label={`Hide ${counter.enemyHeroName} as a data counter against ${group.plannedHeroName}`}
+												onclick={() =>
+													store.addCounterOverride(
+														{ id: group.plannedHeroId, name: group.plannedHeroName },
+														{ id: counter.enemyHeroId, name: counter.enemyHeroName }
+													)}
+											>
+												Hide data counter
+											</button>
+										</div>
+									{/if}
 								</div>
 
-								<label class="mt-1.5 block">
-									<span class="sr-only">
-										Note for {counter.enemyHeroName} countering {group.plannedHeroName}
-									</span>
-									<input
-										class={`${inputClass} min-h-8 py-1 text-xs`}
-										value={counter.note ?? ''}
-										placeholder="Why it counters our pick (optional)"
-										oninput={(event) =>
-											store.updateCounterRuleNote(counter.ruleId, event.currentTarget.value)}
-									/>
-								</label>
+								{#if counter.source === 'manual'}
+									<label class="mt-1.5 block">
+										<span class="sr-only">
+											Note for {counter.enemyHeroName} countering {group.plannedHeroName}
+										</span>
+										<input
+											class={`${inputClass} min-h-8 py-1 text-xs`}
+											value={counter.note ?? ''}
+											placeholder="Why it counters our pick (optional)"
+											oninput={(event) =>
+												store.updateCounterRuleNote(counter.ruleId, event.currentTarget.value)}
+										/>
+									</label>
+								{:else if counter.evidence}
+									<p class="mt-1.5 text-xs leading-relaxed text-muted">
+										{counter.evidence.explanation}
+									</p>
+									{#if counter.evidence.warnings.length > 0}
+										<ul class="mt-1 space-y-0.5 text-[0.68rem] leading-relaxed text-gold">
+											{#each counter.evidence.warnings as warning (warning)}
+												<li>{warning}</li>
+											{/each}
+										</ul>
+									{/if}
+								{:else if counter.note}
+									<p class="mt-1.5 text-xs leading-relaxed text-muted">{counter.note}</p>
+								{/if}
 							</li>
 						{/each}
 					</ol>

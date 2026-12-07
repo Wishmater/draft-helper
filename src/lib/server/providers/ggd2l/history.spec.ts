@@ -239,7 +239,9 @@ function fakeOpenDota(
 		getMatchDetails,
 		getHeroConstants: vi.fn(() =>
 			Promise.reject(new Error('hero constants are not used in this test'))
-		)
+		),
+		getHeroMatchups: vi.fn(() => Promise.reject(new Error('matchups are not used in this test'))),
+		getHeroStats: vi.fn(() => Promise.reject(new Error('hero stats are not used in this test')))
 	};
 	return { provider, getMatchDetails };
 }

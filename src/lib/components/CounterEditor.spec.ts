@@ -60,6 +60,87 @@ describe('CounterEditor', () => {
 		expect(body).not.toContain('No overrides yet.');
 	});
 
+	it('renders matchup counters after manual ones with figures and a hide override', () => {
+		const body = renderEditor(
+			report({
+				protectGroups: [
+					{
+						plannedHeroId: 13,
+						plannedHeroName: 'Puck',
+						counters: [
+							{
+								plannedHeroId: 13,
+								plannedHeroName: 'Puck',
+								enemyHeroId: 2,
+								enemyHeroName: 'Axe',
+								order: 0,
+								source: 'manual',
+								note: 'Armor call',
+								ruleId: 'counter-1'
+							},
+							{
+								plannedHeroId: 13,
+								plannedHeroName: 'Puck',
+								enemyHeroId: 50,
+								enemyHeroName: 'Dazzle',
+								order: 1,
+								source: 'matchup',
+								ruleId: 'counter-13-50',
+								evidence: {
+									plannedHeroId: 13,
+									plannedHeroName: 'Puck',
+									enemyHeroId: 50,
+									enemyHeroName: 'Dazzle',
+									matchup: {
+										games: 400,
+										wins: 120,
+										observedWinShare: 0.3,
+										baselineExpectedWinShare: 0.3817,
+										rawDeviation: -0.0817,
+										sampleFactor: 0.6667,
+										adjustedDeviation: -0.0545,
+										counterThreat: 0.0545,
+										plannedBaselineGames: 10_000,
+										enemyBaselineGames: 10_000
+									},
+									opponentLikelihood: {
+										value: 0.4,
+										teamPicks: 2,
+										teamGames: 5,
+										headToHeadPicks: 1,
+										headToHeadGames: 1,
+										leagueGames: 6,
+										pubGames: 9,
+										playerNames: ['Charlie']
+									},
+									preference: {
+										order: 0,
+										importance: 1,
+										playerId: 'us-1',
+										playerName: 'Alpha',
+										position: 1
+									},
+									score: 0.0218,
+									confidence: 'high',
+									warnings: [],
+									explanation:
+										'Data supplement for Puck against Dazzle: 400 matchup game(s), 120-280 for Puck.'
+								}
+							}
+						]
+					}
+				]
+			})
+		);
+
+		expect(body.indexOf('Armor call')).toBeLessThan(body.indexOf('Data supplement for Puck'));
+		expect(body).toContain('Data supplement for Puck against Dazzle');
+		expect(body).toContain('Hide data counter');
+		expect(body).toContain('high sample');
+		expect(body).toContain('1 manual');
+		expect(body).toContain('1 matchup data');
+	});
+
 	it('shows the add controls when at least one planned pick is active', () => {
 		const body = renderEditor(
 			report({

@@ -6,10 +6,16 @@ import type {
 	ReportEvidence
 } from './evidence';
 import {
+	baselineExpectedWinShare,
 	buildDangerRecommendations,
 	buildPreferenceSupplements,
+	buildProtectRecommendations,
+	matchupAdjustment,
+	plannedPreferenceImportance,
 	recencyWeight,
-	shrinkWinRate
+	shrinkWinRate,
+	type PlannedPreferenceRef,
+	type ProtectRecommendation
 } from './history';
 
 const NOW = '2026-12-06T12:00:00.000Z';
@@ -226,6 +232,181 @@ describe('buildDangerRecommendations', () => {
 
 		expect(second).toEqual(first);
 		expect(first.map((entry) => entry.order)).toEqual(first.map((_, index) => index));
+	});
+});
+
+function plannedRef(heroId: number, order = 0): PlannedPreferenceRef {
+	return {
+		heroId,
+		playerId: 'us-1',
+		playerName: 'Alpha',
+		position: 1,
+		order,
+		source: 'manual'
+	};
+}
+
+function protectEvidence(
+	rows: Array<{ plannedHeroId: number; enemyHeroId: number; games: number; wins: number }>,
+	overrides: Partial<ReportEvidence> = {}
+): ReportEvidence {
+	const heroIds = new Set<number>();
+	for (const row of rows) {
+		heroIds.add(row.plannedHeroId);
+		heroIds.add(row.enemyHeroId);
+	}
+	const baselines = [...heroIds].map((heroId) => ({
+		heroId,
+		games: 10_000,
+		wins: heroId === 50 ? 5_600 : heroId === 51 ? 5_600 : 4_400
+	}));
+
+	return evidence({
+		players: [
+			player('opp-1', {
+				position: 1,
+				league: [league(50, 30, 18, 'current'), league(51, 1, 1, 'current')]
+			})
+		],
+		matchups: {
+			rows: rows.map((row) => ({ ...row })),
+			baselines,
+			fetchedAt: NOW,
+			stale: false,
+			warnings: []
+		},
+		...overrides
+	});
+}
+
+function byEnemy(recommendations: ProtectRecommendation[], enemyHeroId: number) {
+	return recommendations.find((entry) => entry.enemyHeroId === enemyHeroId);
+}
+
+describe('protect matchup statistics', () => {
+	it('derives a log5 baseline from both heroes’ general strength', () => {
+		expect(baselineExpectedWinShare(0.5, 0.5)).toBeCloseTo(0.5, 6);
+		expect(baselineExpectedWinShare(0.44, 0.56)).toBeCloseTo(0.3817, 3);
+		expect(baselineExpectedWinShare(0.56, 0.44)).toBeCloseTo(0.6183, 3);
+	});
+
+	it('shrinks a tiny sample far more than a large one and keeps zero games at zero', () => {
+		const tiny = matchupAdjustment(0, 1, 0.5);
+		const large = matchupAdjustment(0, 400, 0.5);
+		const empty = matchupAdjustment(0, 0, 0.5);
+
+		expect(tiny.adjustedDeviation).toBeCloseTo(-0.5 / 201, 4);
+		expect(large.adjustedDeviation).toBeCloseTo(-0.5 * (400 / 600), 4);
+		expect(Math.abs(large.adjustedDeviation)).toBeGreaterThan(
+			Math.abs(tiny.adjustedDeviation) * 100
+		);
+		expect(empty.counterThreat).toBe(0);
+		expect(empty.sampleFactor).toBe(0);
+	});
+
+	it('damps deeper planned preferences', () => {
+		expect(plannedPreferenceImportance(0)).toBe(1);
+		expect(plannedPreferenceImportance(4)).toBe(0.4);
+		expect(plannedPreferenceImportance(10)).toBe(0.4);
+	});
+});
+
+describe('buildProtectRecommendations', () => {
+	it('does not call a generally weak planned hero countered when it merely matches its baseline', () => {
+		const recommendations = buildProtectRecommendations(
+			protectEvidence([{ plannedHeroId: 10, enemyHeroId: 50, games: 400, wins: 160 }]),
+			[plannedRef(10)]
+		);
+
+		// 40% observed is above the 38.2% expected from the two heroes' general
+		// strength, even though it is below an unadjusted 50% coin flip.
+		expect(recommendations).toEqual([]);
+	});
+
+	it('surfaces a negative deviation after baseline adjustment', () => {
+		const recommendations = buildProtectRecommendations(
+			protectEvidence([{ plannedHeroId: 10, enemyHeroId: 50, games: 400, wins: 120 }]),
+			[plannedRef(10)]
+		);
+
+		const result = recommendations[0];
+		expect(result?.plannedHeroId).toBe(10);
+		expect(result?.enemyHeroId).toBe(50);
+		expect(result?.matchup.baselineExpectedWinShare).toBeCloseTo(0.3817, 3);
+		expect(result?.matchup.observedWinShare).toBe(0.3);
+		expect(result?.matchup.adjustedDeviation).toBeLessThan(0);
+		expect(result?.confidence).toBe('high');
+		expect(result?.explanation).toContain('Data supplement for Morphling against Dazzle');
+		expect(result?.explanation).not.toContain('win probability of');
+	});
+
+	it('keeps a one-game sample far below an established sample and labels it low confidence', () => {
+		const recommendations = buildProtectRecommendations(
+			protectEvidence([
+				{ plannedHeroId: 10, enemyHeroId: 50, games: 1, wins: 0 },
+				{ plannedHeroId: 11, enemyHeroId: 50, games: 400, wins: 120 }
+			]),
+			[plannedRef(10), plannedRef(11)]
+		);
+
+		const tiny = recommendations.find((entry) => entry.plannedHeroId === 10);
+		const established = recommendations.find((entry) => entry.plannedHeroId === 11);
+		expect(tiny?.confidence).toBe('low');
+		expect(tiny?.warnings.some((warning) => warning.includes('weak signal'))).toBe(true);
+		expect(established?.score).toBeGreaterThan((tiny?.score ?? 0) * 10);
+	});
+
+	it('ignores a zero-game matchup row', () => {
+		const recommendations = buildProtectRecommendations(
+			protectEvidence([{ plannedHeroId: 10, enemyHeroId: 50, games: 0, wins: 0 }]),
+			[plannedRef(10)]
+		);
+
+		expect(recommendations).toEqual([]);
+	});
+
+	it('weights the same matchup by opponent pick likelihood', () => {
+		const recommendations = buildProtectRecommendations(
+			protectEvidence([
+				{ plannedHeroId: 10, enemyHeroId: 50, games: 400, wins: 120 },
+				{ plannedHeroId: 10, enemyHeroId: 51, games: 400, wins: 120 }
+			]),
+			[plannedRef(10)]
+		);
+
+		const likely = byEnemy(recommendations, 50);
+		const unlikely = byEnemy(recommendations, 51);
+		expect(likely).toBeDefined();
+		expect(unlikely).toBeDefined();
+		expect(likely?.opponentLikelihood.value).toBeGreaterThan(
+			unlikely?.opponentLikelihood.value ?? 0
+		);
+		expect(likely?.score).toBeGreaterThan(unlikely?.score ?? 0);
+		expect(likely?.opponentLikelihood.teamGames).toBe(0);
+		expect(likely?.explanation).toContain('Opponent likelihood:');
+	});
+
+	it('weights the same matchup by planned preference importance', () => {
+		const fixture = protectEvidence([
+			{ plannedHeroId: 10, enemyHeroId: 50, games: 400, wins: 120 }
+		]);
+		const firstChoice = buildProtectRecommendations(fixture, [plannedRef(10, 0)])[0];
+		const deepChoice = buildProtectRecommendations(fixture, [plannedRef(10, 4)])[0];
+
+		expect(firstChoice?.preference.importance).toBe(1);
+		expect(deepChoice?.preference.importance).toBe(0.4);
+		expect(firstChoice?.score).toBeGreaterThan(deepChoice?.score ?? 0);
+	});
+
+	it('is deterministic for identical inputs', () => {
+		const fixture = protectEvidence([
+			{ plannedHeroId: 10, enemyHeroId: 50, games: 400, wins: 120 },
+			{ plannedHeroId: 11, enemyHeroId: 50, games: 400, wins: 120 }
+		]);
+		const first = buildProtectRecommendations(fixture, [plannedRef(10), plannedRef(11)]);
+		const second = buildProtectRecommendations(fixture, [plannedRef(10), plannedRef(11)]);
+
+		expect(second).toEqual(first);
 	});
 });
 

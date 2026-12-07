@@ -61,7 +61,9 @@ function fakeProvider() {
 	const provider: OpenDotaProvider = {
 		getPlayerHeroHistory,
 		getMatchDetails: vi.fn(() => Promise.reject(new Error('not used'))),
-		getHeroConstants: vi.fn(() => Promise.reject(new Error('not used')))
+		getHeroConstants: vi.fn(() => Promise.reject(new Error('not used'))),
+		getHeroMatchups: vi.fn(() => Promise.reject(new Error('not used'))),
+		getHeroStats: vi.fn(() => Promise.reject(new Error('not used')))
 	};
 	return { provider, getPlayerHeroHistory };
 }

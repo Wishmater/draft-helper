@@ -266,6 +266,80 @@ describe('OpenDotaClient.getHeroConstants', () => {
 	});
 });
 
+describe('OpenDotaClient.getHeroMatchups', () => {
+	it('normalizes matchup rows, merges duplicates, and skips malformed rows', async () => {
+		const fetchMock = vi.fn(() =>
+			Promise.resolve(
+				jsonResponse([
+					{ hero_id: 2, games: 20, wins: 9 },
+					{ hero_id: 3, games: 10, wins: 4 },
+					{ hero_id: 2, games: 5, wins: 3 },
+					{ hero_id: 4, games: 5, wins: 6 },
+					{ hero_id: 'bad', games: 1, wins: 1 }
+				])
+			)
+		);
+		const client = new OpenDotaClient({ fetch: fetchMock });
+
+		const result = await client.getHeroMatchups(10);
+
+		expect(fetchMock).toHaveBeenCalledWith(
+			'https://api.opendota.com/api/heroes/10/matchups',
+			expect.anything()
+		);
+		expect(result.heroId).toBe(10);
+		expect(result.matchups).toEqual([
+			{ enemyHeroId: 2, games: 25, wins: 12 },
+			{ enemyHeroId: 3, games: 10, wins: 4 }
+		]);
+		expect(result.skipped).toBe(2);
+	});
+
+	it('rejects a non-array payload and an invalid hero id before fetching', async () => {
+		const bad = vi.fn(() => Promise.resolve(jsonResponse({ matchups: [] })));
+		const valid = vi.fn<FetchLike>(() => Promise.resolve(jsonResponse([])));
+
+		await expect(new OpenDotaClient({ fetch: bad }).getHeroMatchups(10)).rejects.toMatchObject({
+			code: 'invalid-response'
+		});
+		await expect(new OpenDotaClient({ fetch: valid }).getHeroMatchups(0)).rejects.toMatchObject({
+			code: 'invalid-input'
+		});
+		expect(valid).not.toHaveBeenCalled();
+	});
+});
+
+describe('OpenDotaClient.getHeroStats', () => {
+	it('extracts the public win/loss baseline and skips unusable rows', async () => {
+		const fetchMock = vi.fn(() =>
+			Promise.resolve(
+				jsonResponse([
+					{ id: 2, pub_pick: 1000, pub_win: 480 },
+					{ id: 10, pub_pick: 2000, pub_win: 1040 },
+					{ id: 3, pub_pick: 10, pub_win: 11 },
+					{ id: 'bad', pub_pick: 1, pub_win: 0 }
+				])
+			)
+		);
+		const client = new OpenDotaClient({ fetch: fetchMock });
+
+		const result = await client.getHeroStats();
+
+		expect(result.heroes).toEqual([
+			{ heroId: 2, games: 1000, wins: 480 },
+			{ heroId: 10, games: 2000, wins: 1040 }
+		]);
+		expect(result.skipped).toBe(2);
+	});
+
+	it('rejects a response with no usable baselines', async () => {
+		const fetchMock = vi.fn(() => Promise.resolve(jsonResponse([{ id: 'bad' }])));
+		await expect(new OpenDotaClient({ fetch: fetchMock }).getHeroStats()).rejects.toMatchObject({
+			code: 'invalid-response'
+		});
+	});
+});
+
 describe('OpenDotaClient rate limits and failures', () => {
 	it('reports 429 responses as rate-limited with Retry-After', async () => {
 		const fetchMock = vi.fn(() =>

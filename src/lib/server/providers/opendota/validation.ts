@@ -10,11 +10,15 @@
 import { OpenDotaError } from './errors';
 import type {
 	OpenDotaDraftAction,
+	OpenDotaHeroBaseline,
 	OpenDotaHeroConstant,
+	OpenDotaHeroMatchup,
 	OpenDotaMatch,
 	OpenDotaMatchDetails,
 	OpenDotaMatchPlayer,
 	ParsedHeroConstants,
+	ParsedHeroMatchups,
+	ParsedHeroStats,
 	ParsedMatchDetails,
 	ParsedMatches
 } from './types';
@@ -281,6 +285,94 @@ function parseHeroConstant(value: unknown): OpenDotaHeroConstant | null {
 	return hero;
 }
 
+/**
+ * Validates one `/heroes/{hero_id}/matchups` response.
+ *
+ * A malformed row is skipped rather than rejecting the whole table: one bad
+ * enemy row must not erase every usable matchup for the planned hero. Duplicate
+ * enemy ids are summed so a repeated upstream row cannot double-count.
+ */
+export function parseHeroMatchups(value: unknown, heroId: number): ParsedHeroMatchups {
+	if (!Array.isArray(value)) {
+		throw new OpenDotaError('invalid-response', 'OpenDota hero matchup response was not an array.');
+	}
+
+	const byEnemy = new Map<number, OpenDotaHeroMatchup>();
+	let skipped = 0;
+
+	for (const row of value) {
+		if (!isRecord(row)) {
+			skipped += 1;
+			continue;
+		}
+
+		const enemyHeroId = positiveInteger(row.hero_id);
+		const games = nonNegativeInteger(row.games);
+		const wins = nonNegativeInteger(row.wins);
+		if (enemyHeroId === undefined || games === undefined || wins === undefined || wins > games) {
+			skipped += 1;
+			continue;
+		}
+
+		const existing = byEnemy.get(enemyHeroId);
+		if (existing) {
+			existing.games += games;
+			existing.wins += wins;
+		} else {
+			byEnemy.set(enemyHeroId, { enemyHeroId, games, wins });
+		}
+	}
+
+	return {
+		heroId,
+		matchups: [...byEnemy.values()].sort((a, b) => a.enemyHeroId - b.enemyHeroId),
+		skipped
+	};
+}
+
+/**
+ * Validates `/heroStats` into the public-match win/loss baseline used by the
+ * protect scorer. Other bracket, pro, and trend fields are intentionally
+ * ignored so the baseline has one explicit, documented meaning.
+ */
+export function parseHeroStats(value: unknown): ParsedHeroStats {
+	if (!Array.isArray(value)) {
+		throw new OpenDotaError('invalid-response', 'OpenDota hero stats response was not an array.');
+	}
+
+	const byId = new Map<number, OpenDotaHeroBaseline>();
+	let skipped = 0;
+
+	for (const row of value) {
+		if (!isRecord(row)) {
+			skipped += 1;
+			continue;
+		}
+
+		const heroId = positiveInteger(row.id);
+		const games = nonNegativeInteger(row.pub_pick);
+		const wins = nonNegativeInteger(row.pub_win);
+		if (heroId === undefined || games === undefined || wins === undefined || wins > games) {
+			skipped += 1;
+			continue;
+		}
+
+		byId.set(heroId, { heroId, games, wins });
+	}
+
+	if (byId.size === 0) {
+		throw new OpenDotaError(
+			'invalid-response',
+			'OpenDota hero stats response contained no usable public baselines.'
+		);
+	}
+
+	return {
+		heroes: [...byId.values()].sort((a, b) => a.heroId - b.heroId),
+		skipped
+	};
+}
+
 function integerInRange(value: unknown, min: number, max: number): number | undefined {
 	return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
 		? value
@@ -310,6 +402,10 @@ function optionalInteger(
 
 function positiveInteger(value: unknown): number | undefined {
 	return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
+function nonNegativeInteger(value: unknown): number | undefined {
+	return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined;
 }
 
 function nonEmptyString(value: unknown): string | undefined {

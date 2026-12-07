@@ -328,6 +328,122 @@ describe('buildManualReport with history evidence', () => {
 		expect(heroThirty[0]?.evidence?.players.map((player) => player.playerId)).toContain('opp-2');
 	});
 
+	it('appends data-derived counters after manual counters and suppresses overridden data only', () => {
+		const report = buildManualReport(
+			workspace(),
+			evidence({
+				players: [
+					{
+						playerId: 'opp-1',
+						side: 'opponent',
+						name: 'Charlie',
+						position: 1,
+						league: [leagueSample(50, 6, 5), leagueSample(51, 6, 5)],
+						pub: [],
+						warnings: []
+					}
+				],
+				matchups: {
+					rows: [
+						{ plannedHeroId: 10, enemyHeroId: 50, games: 400, wins: 120 },
+						{ plannedHeroId: 10, enemyHeroId: 51, games: 400, wins: 120 }
+					],
+					baselines: [
+						{ heroId: 10, games: 10_000, wins: 4_400 },
+						{ heroId: 50, games: 10_000, wins: 5_600 },
+						{ heroId: 51, games: 10_000, wins: 5_600 }
+					],
+					fetchedAt: NOW,
+					stale: false,
+					warnings: []
+				}
+			})
+		);
+
+		const group = report.protectGroups.find((entry) => entry.plannedHeroId === 10);
+		const enemies = group?.counters.map((counter) => counter.enemyHeroId) ?? [];
+		expect(enemies).toEqual([31, 30, 51]);
+		expect(group?.counters.map((counter) => counter.source)).toEqual([
+			'manual',
+			'manual',
+			'matchup'
+		]);
+		// The stored 10 -> 50 override hides the data counter; it never touches
+		// the manual 10 -> 30 or 10 -> 31 rules.
+		expect(enemies).not.toContain(50);
+		expect(report.overrides).toHaveLength(1);
+
+		const dataCounter = group?.counters[2];
+		expect(dataCounter?.evidence?.plannedHeroId).toBe(10);
+		expect(dataCounter?.evidence?.matchup.games).toBe(400);
+		expect(dataCounter?.note).toContain('Data supplement for Morphling against Clockwerk');
+		expect(dataCounter?.note).toContain('Opponent likelihood:');
+	});
+
+	it('places groups with manual rules before data-only groups', () => {
+		const base = workspace();
+		const manualOnly: Workspace = {
+			...base,
+			counterRules: base.counterRules.filter((rule) => rule.plannedHeroId === 13),
+			counterOverrides: []
+		};
+		const report = buildManualReport(
+			manualOnly,
+			evidence({
+				players: [
+					{
+						playerId: 'opp-1',
+						side: 'opponent',
+						name: 'Charlie',
+						position: 1,
+						league: [leagueSample(50, 6, 5)],
+						pub: [],
+						warnings: []
+					}
+				],
+				matchups: {
+					rows: [{ plannedHeroId: 10, enemyHeroId: 50, games: 400, wins: 120 }],
+					baselines: [
+						{ heroId: 10, games: 10_000, wins: 4_400 },
+						{ heroId: 50, games: 10_000, wins: 5_600 }
+					],
+					fetchedAt: NOW,
+					stale: false,
+					warnings: []
+				}
+			})
+		);
+
+		expect(report.protectGroups.map((group) => group.plannedHeroId)).toEqual([13, 10]);
+		expect(report.protectGroups.map((group) => group.counters[0]?.source)).toEqual([
+			'manual',
+			'matchup'
+		]);
+	});
+
+	it('leaves the manual protect report unchanged when matchup data is missing', () => {
+		const report = buildManualReport(
+			workspace(),
+			evidence({
+				players: [
+					{
+						playerId: 'opp-1',
+						side: 'opponent',
+						name: 'Charlie',
+						position: 1,
+						league: [leagueSample(50, 6, 5)],
+						pub: [],
+						warnings: []
+					}
+				]
+			})
+		);
+
+		const group = report.protectGroups.find((entry) => entry.plannedHeroId === 10);
+		expect(group?.counters.map((counter) => counter.enemyHeroId)).toEqual([31, 30]);
+		expect(group?.counters.every((counter) => counter.source === 'manual')).toBe(true);
+	});
+
 	it('keeps one global player+position pool shared across team memberships', () => {
 		const base = workspace();
 		const second: Workspace = {

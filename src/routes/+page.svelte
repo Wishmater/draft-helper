@@ -106,12 +106,20 @@
 
 		if (entries.length === 0) return undefined;
 
+		const manualReport = buildManualReport(store.workspace);
+		const plannedHeroIds = [
+			...new Set(
+				manualReport.plannedPicks.flatMap((pool) => pool.heroes.map((hero) => hero.heroId))
+			)
+		].sort((a, b) => a - b);
+
 		return {
 			contextSourceId: context.sourceId,
 			...(context.name ? { contextName: context.name } : {}),
 			...(own?.sourceId ? { ownTeamSourceId: own.sourceId } : {}),
 			opponentTeamSourceId: opponent.sourceId,
 			...(opponent.name ? { opponentTeamName: opponent.name } : {}),
+			...(plannedHeroIds.length > 0 ? { plannedHeroIds } : {}),
 			players: entries
 		};
 	}
@@ -459,6 +467,11 @@
 						{/if}
 						<span class={badgeManualClass}>{evidence.players.length} player(s)</span>
 						<span class={badgeManualClass}>{evidence.team.length} team hero(s)</span>
+						{#if evidence.matchups}
+							<span class={badgeManualClass}>
+								{evidence.matchups.rows.length} matchup row(s)
+							</span>
+						{/if}
 					</div>
 					{#if evidence.warnings.length > 0 || evidence.players.some((player) => player.warnings.length > 0)}
 						<ul class="mt-2 space-y-1 text-xs leading-relaxed text-gold">
@@ -590,8 +603,10 @@
 					</p>
 					<h2 id="protect-heading" class={`mt-1 ${sectionHeadingClass}`}>Counters to our plan</h2>
 					<p class="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
-						Manual counter rules are authoritative and keep their order. Overrides are stored so
-						they can hide false data counters when provider data arrives.
+						Manual counter rules are authoritative and keep their order. Loaded matchup data adds
+						clearly labelled counters below them, adjusted against both heroes' general strength and
+						weighted by the opponent's pick likelihood. Overrides hide false data counters without
+						touching manual rules.
 					</p>
 				</div>
 				<span class={badgeManualClass}>Rules before data</span>
@@ -609,12 +624,12 @@
 						About this build
 					</h2>
 					<p class="mt-1 text-xs leading-relaxed text-muted">
-						Task 07 adds evidence-assisted preference supplements and opponent danger scoring.
+						Task 08 adds baseline-adjusted matchup protect bans below the existing manual rules.
 						Players are global identities, positions belong to team memberships, and manual
 						per-position hero pools, counters, overrides, and notes always win. Current-team league
 						actions outrank older league and pub samples; wins are supporting evidence, not proof
-						that a draft caused a result. Protect-matchup scoring, accounts, and live drafting are
-						not part of this build.
+						that a draft caused a result. Protect scores are ranking heuristics, not win
+						probabilities. Accounts and live drafting are not part of this build.
 					</p>
 				</div>
 				<a

@@ -13,7 +13,7 @@
  */
 
 import { findHero } from '../domain/heroes';
-import type { DraftPosition } from '../domain/workspace';
+import type { DraftPosition, RecommendationSource } from '../domain/workspace';
 import type {
 	EvidenceHeroSample,
 	EvidencePlayer,
@@ -32,6 +32,17 @@ export const RECENCY_HALF_LIFE_DAYS = 90;
 export const SUPPLEMENT_MIN_GAMES = 2;
 /** Cap on supplements below one player+position pool. */
 export const MAX_SUPPLEMENTS_PER_POOL = 4;
+/**
+ * Matchup effects are shrunk by `games / (games + 200)`, so a handful of games
+ * cannot look like a strong counter relationship. The same threshold separates
+ * a strong sample from a clearly labelled small one.
+ */
+export const MATCHUP_SHRINK_GAMES = 200;
+export const MATCHUP_LOW_SAMPLE_GAMES = 25;
+export const MATCHUP_HIGH_SAMPLE_GAMES = 200;
+/** Manual preference importance: 1.0 for the first pick, then a small step. */
+export const PROTECT_IMPORTANCE_STEP = 0.15;
+export const PROTECT_MIN_IMPORTANCE = 0.4;
 
 export const DANGER_WEIGHTS = {
 	/** Player-history weights by team relationship. */
@@ -119,6 +130,72 @@ export interface DangerRecommendation {
 		players: number;
 		teams: number;
 	};
+	warnings: string[];
+	explanation: string;
+}
+
+/** One active planned hero and where it sits in the user's plan. */
+export interface PlannedPreferenceRef {
+	heroId: number;
+	playerId?: string;
+	playerName?: string;
+	position?: DraftPosition;
+	order: number;
+	source: RecommendationSource;
+}
+
+export type ProtectConfidence = 'low' | 'medium' | 'high';
+
+export interface ProtectMatchupFigures {
+	/** Games where the planned hero faced this enemy. */
+	games: number;
+	/** Games the planned hero won. */
+	wins: number;
+	observedWinShare: number;
+	/** Expected from both heroes' general public win share, not a prediction. */
+	baselineExpectedWinShare: number;
+	/** Observed minus baseline, before sample shrinkage. */
+	rawDeviation: number;
+	/** `games / (games + 200)`. */
+	sampleFactor: number;
+	/** Shrunk deviation; negative means the planned hero underperforms. */
+	adjustedDeviation: number;
+	/** `max(0, -adjustedDeviation)`, the part that can justify a protect ban. */
+	counterThreat: number;
+	plannedBaselineGames: number;
+	enemyBaselineGames: number;
+}
+
+export interface ProtectOpponentLikelihood {
+	/** 0..1 heuristic blending current-team picks and player comfort. */
+	value: number;
+	teamPicks: number;
+	teamGames: number;
+	headToHeadPicks: number;
+	headToHeadGames: number;
+	leagueGames: number;
+	pubGames: number;
+	playerNames: string[];
+}
+
+export interface ProtectPreferenceFigures {
+	order: number;
+	importance: number;
+	playerId?: string;
+	playerName?: string;
+	position?: DraftPosition;
+}
+
+export interface ProtectRecommendation {
+	plannedHeroId: number;
+	plannedHeroName: string;
+	enemyHeroId: number;
+	enemyHeroName: string;
+	matchup: ProtectMatchupFigures;
+	opponentLikelihood: ProtectOpponentLikelihood;
+	preference: ProtectPreferenceFigures;
+	score: number;
+	confidence: ProtectConfidence;
 	warnings: string[];
 	explanation: string;
 }
@@ -529,6 +606,273 @@ function dangerExplanation(
 		);
 	}
 	return parts.join(' ');
+}
+
+/**
+ * Expected win share when two heroes with the given overall win shares meet.
+ *
+ * This is the standard log5 baseline `p(1-q) / (p(1-q) + (1-p)q)`. It answers
+ * "what would this matchup look like if only each hero's general strength
+ * mattered?", which is the comparison the protect scorer needs.
+ */
+export function baselineExpectedWinShare(plannedWinShare: number, enemyWinShare: number): number {
+	const planned = clamp(plannedWinShare, 0.01, 0.99);
+	const enemy = clamp(enemyWinShare, 0.01, 0.99);
+	const numerator = planned * (1 - enemy);
+	const denominator = numerator + (1 - planned) * enemy;
+	return denominator > 0 ? numerator / denominator : 0.5;
+}
+
+/**
+ * Adjusts one matchup row against its general-strength baseline and shrinks
+ * the deviation by sample size. Zero games return zero threat; a small sample
+ * keeps only a small fraction of its raw deviation.
+ */
+export function matchupAdjustment(
+	wins: number,
+	games: number,
+	expectedWinShare: number
+): Omit<ProtectMatchupFigures, 'plannedBaselineGames' | 'enemyBaselineGames'> {
+	const safeGames = Math.max(0, Math.floor(games));
+	const safeWins = Math.min(safeGames, Math.max(0, Math.floor(wins)));
+	const expected = clamp(expectedWinShare, 0, 1);
+	const observedWinShare = safeGames > 0 ? safeWins / safeGames : 0;
+	const rawDeviation = safeGames > 0 ? observedWinShare - expected : 0;
+	const sampleFactor = safeGames / (safeGames + MATCHUP_SHRINK_GAMES);
+	const adjustedDeviation = rawDeviation * sampleFactor;
+
+	return {
+		games: safeGames,
+		wins: safeWins,
+		observedWinShare,
+		baselineExpectedWinShare: expected,
+		rawDeviation,
+		sampleFactor,
+		adjustedDeviation,
+		counterThreat: Math.max(0, -adjustedDeviation)
+	};
+}
+
+/** The first planned preference matters most; deeper options are damped. */
+export function plannedPreferenceImportance(order: number): number {
+	const safeOrder = Math.max(0, Math.floor(order));
+	return Math.max(PROTECT_MIN_IMPORTANCE, 1 - safeOrder * PROTECT_IMPORTANCE_STEP);
+}
+
+/** Pick-specific opponent likelihood, reusing Task 07 team/player evidence. */
+function opponentPickLikelihood(
+	danger: DangerRecommendation,
+	now: string
+): ProtectOpponentLikelihood {
+	const team = danger.team;
+	const teamGames = team?.games ?? 0;
+	const teamPicks = team?.picks ?? 0;
+	const headToHeadGames = team?.headToHeadGames ?? 0;
+	const headToHeadPicks = team?.headToHeadPicks ?? 0;
+	const teamPickRate = teamGames > 0 ? teamPicks / teamGames : 0;
+	const headToHeadPickRate = headToHeadGames > 0 ? headToHeadPicks / headToHeadGames : 0;
+	const teamValue =
+		(teamPickRate * sampleConfidence(teamGames) * recencyWeight(team?.lastPickAt, now) +
+			headToHeadPickRate * DANGER_WEIGHTS.headToHeadPick * sampleConfidence(headToHeadGames, 1)) *
+		1.15;
+	const playerValue = Math.min(1, danger.players[0]?.score ?? 0);
+	const value = clamp(
+		teamValue * DANGER_WEIGHTS.teamShare + playerValue * DANGER_WEIGHTS.playerShare,
+		0,
+		1
+	);
+
+	return {
+		value,
+		teamPicks,
+		teamGames,
+		headToHeadPicks,
+		headToHeadGames,
+		leagueGames: sum(danger.players, (entry) => entry.leagueGames),
+		pubGames: sum(danger.players, (entry) => entry.pubGames),
+		playerNames: danger.players.map((entry) => entry.playerName)
+	};
+}
+
+/**
+ * Builds data-derived protect bans from adjusted matchup rows.
+ *
+ * Each candidate enemy must already be an opponent pick candidate in the Task
+ * 07 evidence, so a matchup table alone cannot create a scouted opponent. The
+ * score multiplies the shrunk negative matchup deviation, the opponent's
+ * pick-specific likelihood, and the planned preference's importance. Scores
+ * are ranking heuristics, not predicted win probabilities.
+ */
+export function buildProtectRecommendations(
+	evidence: ReportEvidence,
+	planned: readonly PlannedPreferenceRef[],
+	dangers: readonly DangerRecommendation[] = buildDangerRecommendations(evidence)
+): ProtectRecommendation[] {
+	const matchups = evidence.matchups;
+	if (!matchups || matchups.rows.length === 0 || matchups.baselines.length === 0) return [];
+
+	const plannedByHero = new Map<number, PlannedPreferenceRef>();
+	for (const preference of planned) {
+		const existing = plannedByHero.get(preference.heroId);
+		if (!existing || preference.order < existing.order) {
+			plannedByHero.set(preference.heroId, preference);
+		}
+	}
+	if (plannedByHero.size === 0) return [];
+
+	const baselineByHero = new Map(matchups.baselines.map((baseline) => [baseline.heroId, baseline]));
+	const dangerByHero = new Map(dangers.map((danger) => [danger.heroId, danger]));
+	const recommendations: ProtectRecommendation[] = [];
+	const seen = new Set<string>();
+
+	for (const row of matchups.rows) {
+		const preference = plannedByHero.get(row.plannedHeroId);
+		if (!preference) continue;
+		if (row.enemyHeroId === row.plannedHeroId) continue;
+
+		const key = `${row.plannedHeroId}\u0000${row.enemyHeroId}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+
+		const danger = dangerByHero.get(row.enemyHeroId);
+		if (!danger) continue;
+
+		const plannedBaseline = baselineByHero.get(row.plannedHeroId);
+		const enemyBaseline = baselineByHero.get(row.enemyHeroId);
+		if (!plannedBaseline || !enemyBaseline) continue;
+		if (plannedBaseline.games < 1 || enemyBaseline.games < 1) continue;
+
+		const expected = baselineExpectedWinShare(
+			plannedBaseline.wins / plannedBaseline.games,
+			enemyBaseline.wins / enemyBaseline.games
+		);
+		const adjustment = matchupAdjustment(row.wins, row.games, expected);
+		if (adjustment.counterThreat <= 0) continue;
+
+		const likelihood = opponentPickLikelihood(danger, evidence.fetchedAt);
+		if (likelihood.value <= 0) continue;
+
+		const importance = plannedPreferenceImportance(preference.order);
+		const score = adjustment.counterThreat * likelihood.value * importance;
+		if (score <= 0) continue;
+
+		const warnings: string[] = [];
+		if (adjustment.games < MATCHUP_LOW_SAMPLE_GAMES) {
+			warnings.push(
+				`Only ${adjustment.games} matchup game(s); the shrink factor keeps this a weak signal.`
+			);
+		} else if (adjustment.games < MATCHUP_HIGH_SAMPLE_GAMES) {
+			warnings.push(
+				`Matchup sample is ${adjustment.games} games, below the strong-sample threshold of ${MATCHUP_HIGH_SAMPLE_GAMES}.`
+			);
+		}
+
+		const confidence: ProtectConfidence =
+			adjustment.games >= MATCHUP_HIGH_SAMPLE_GAMES
+				? 'high'
+				: adjustment.games >= MATCHUP_LOW_SAMPLE_GAMES
+					? 'medium'
+					: 'low';
+		const plannedHeroName = findHero(row.plannedHeroId)?.name ?? `Hero ${row.plannedHeroId}`;
+		const enemyHeroName = findHero(row.enemyHeroId)?.name ?? `Hero ${row.enemyHeroId}`;
+
+		recommendations.push({
+			plannedHeroId: row.plannedHeroId,
+			plannedHeroName,
+			enemyHeroId: row.enemyHeroId,
+			enemyHeroName,
+			matchup: {
+				...adjustment,
+				plannedBaselineGames: plannedBaseline.games,
+				enemyBaselineGames: enemyBaseline.games
+			},
+			opponentLikelihood: likelihood,
+			preference: {
+				order: preference.order,
+				importance,
+				...(preference.playerId !== undefined ? { playerId: preference.playerId } : {}),
+				...(preference.playerName !== undefined ? { playerName: preference.playerName } : {}),
+				...(preference.position !== undefined ? { position: preference.position } : {})
+			},
+			score,
+			confidence,
+			warnings,
+			explanation: protectExplanation(
+				plannedHeroName,
+				enemyHeroName,
+				adjustment,
+				likelihood,
+				preference,
+				importance
+			)
+		});
+	}
+
+	return recommendations.sort(
+		(a, b) =>
+			b.score - a.score ||
+			b.matchup.counterThreat - a.matchup.counterThreat ||
+			b.matchup.games - a.matchup.games ||
+			a.plannedHeroId - b.plannedHeroId ||
+			a.enemyHeroId - b.enemyHeroId
+	);
+}
+
+function protectExplanation(
+	plannedHeroName: string,
+	enemyHeroName: string,
+	matchup: Omit<ProtectMatchupFigures, 'plannedBaselineGames' | 'enemyBaselineGames'>,
+	likelihood: ProtectOpponentLikelihood,
+	preference: PlannedPreferenceRef,
+	importance: number
+): string {
+	const losses = matchup.games - matchup.wins;
+	const parts = [
+		`Data supplement for ${plannedHeroName} against ${enemyHeroName}: ${matchup.games} matchup game(s), ${matchup.wins}-${losses} for ${plannedHeroName}.`,
+		`Observed ${formatPercent(matchup.observedWinShare)} sample win share versus ${formatPercent(matchup.baselineExpectedWinShare)} expected from both heroes' public win shares; sample factor ${matchup.sampleFactor.toFixed(3)} leaves a ${formatSignedPercent(matchup.adjustedDeviation)} adjusted deviation.`
+	];
+
+	const likelihoodParts: string[] = [];
+	if (likelihood.teamGames > 0) {
+		const headToHead =
+			likelihood.headToHeadGames > 0
+				? ` incl. ${likelihood.headToHeadPicks}/${likelihood.headToHeadGames} head-to-head`
+				: '';
+		likelihoodParts.push(
+			`current team ${likelihood.teamPicks} pick(s) in ${likelihood.teamGames} game(s)${headToHead}`
+		);
+	}
+	if (likelihood.playerNames.length > 0) {
+		const names = likelihood.playerNames.slice(0, 3).join(', ');
+		const suffix =
+			likelihood.playerNames.length > 3 ? ` +${likelihood.playerNames.length - 3}` : '';
+		likelihoodParts.push(
+			`${names}${suffix} with ${likelihood.leagueGames} league and ${likelihood.pubGames} pub player-game(s)`
+		);
+	}
+	if (likelihoodParts.length > 0) {
+		parts.push(`Opponent likelihood: ${likelihoodParts.join('; ')}.`);
+	}
+
+	const planOwner = preference.playerName ? ` for ${preference.playerName}` : '';
+	parts.push(
+		`Planned preference ${preference.order + 1}${planOwner}, importance weight ${importance.toFixed(2)}. This ranking score is not a win probability.`
+	);
+
+	return parts.join(' ');
+}
+
+function formatPercent(value: number): string {
+	return `${(clamp(value, 0, 1) * 100).toFixed(1)}%`;
+}
+
+function formatSignedPercent(value: number): string {
+	const percent = value * 100;
+	return `${percent >= 0 ? '+' : ''}${percent.toFixed(1)}%`;
+}
+
+function clamp(value: number, min: number, max: number): number {
+	return Math.min(max, Math.max(min, value));
 }
 
 /**
