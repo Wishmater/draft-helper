@@ -15,7 +15,7 @@
 	} = $props();
 
 	const evidence = $derived(ban.evidence);
-	const contributors = $derived(evidence?.players.slice(0, 3) ?? []);
+	const contributors = $derived(evidence?.players ?? []);
 
 	function record(games: number | undefined, wins: number | undefined): string {
 		if (!games) return 'no games';
@@ -34,6 +34,13 @@
 		if (confidence === 'high') return badgeDangerClass;
 		if (confidence === 'medium') return badgeGoldClass;
 		return badgeManualClass;
+	}
+
+	function sourceLabel(source: string): string {
+		if (source === 'team') return 'Current-team';
+		if (source === 'league') return 'League';
+		if (source === 'pub') return 'Pub';
+		return 'Mixed';
 	}
 
 	function contributorRole(player: DangerPlayerContribution): string {
@@ -67,7 +74,7 @@
 		</span>
 		{#if evidence}
 			<span class={confidenceClass(evidence.confidence)}>{evidence.confidence} confidence</span>
-			<span class={badgeManualClass}>{evidence.source} evidence</span>
+			<span class={badgeManualClass}>{sourceLabel(evidence.source)} evidence</span>
 		{/if}
 		{#if alsoProtect}
 			<span class={badgeGoldClass}>Also protect ban</span>
@@ -81,12 +88,12 @@
 	{#if evidence}
 		<div class="mt-2 grid gap-1 text-[0.68rem] leading-relaxed text-muted sm:grid-cols-2">
 			<p>
-				<span class="text-ink">League:</span>
+				<span class="text-ink">League player-games:</span>
 				{record(evidence.league.games, evidence.league.wins)}
 				<span class="text-muted/80">· last {dateLabel(evidence.league.lastPlayedAt)}</span>
 			</p>
 			<p>
-				<span class="text-ink">Pub:</span>
+				<span class="text-ink">Pub player-games:</span>
 				{record(evidence.pub.games, evidence.pub.wins)}
 				<span class="text-muted/80">· last {dateLabel(evidence.pub.lastPlayedAt)}</span>
 			</p>
@@ -121,10 +128,8 @@
 							<span class="text-muted"> · {contributorRole(player)}</span>
 						</p>
 						<p class="text-muted">
-							League {record(player.leagueGames, player.leagueWins)} · Pub {record(
-								player.pubGames,
-								player.pubWins
-							)}
+							League player-games {record(player.leagueGames, player.leagueWins)} · Pub player-games
+							{record(player.pubGames, player.pubWins)}
 							{#if player.roleGames > 0}
 								· {player.roleGames} game(s) at this position
 							{:else}

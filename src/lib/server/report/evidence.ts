@@ -57,6 +57,7 @@ export function validateEvidenceRequest(value: unknown): EvidenceRequest {
 	}
 
 	const contextSourceId = optionalId(value.contextSourceId, 'contextSourceId');
+	const ownTeamSourceId = optionalId(value.ownTeamSourceId, 'ownTeamSourceId');
 	const opponentTeamSourceId = optionalId(value.opponentTeamSourceId, 'opponentTeamSourceId');
 	const contextName = optionalText(value.contextName, 'contextName');
 	const opponentTeamName = optionalText(value.opponentTeamName, 'opponentTeamName');
@@ -100,6 +101,7 @@ export function validateEvidenceRequest(value: unknown): EvidenceRequest {
 	return {
 		...(contextSourceId ? { contextSourceId } : {}),
 		...(contextName ? { contextName } : {}),
+		...(ownTeamSourceId ? { ownTeamSourceId } : {}),
 		...(opponentTeamSourceId ? { opponentTeamSourceId } : {}),
 		...(opponentTeamName ? { opponentTeamName } : {}),
 		players
@@ -123,7 +125,7 @@ export async function buildReportEvidence(
 			const history = await getTeamLeagueDraftHistory(options.db, {
 				contextSourceId: input.contextSourceId,
 				teamSourceId: input.opponentTeamSourceId,
-				opponentTeamSourceId: input.opponentTeamSourceId
+				...(input.ownTeamSourceId ? { opponentTeamSourceId: input.ownTeamSourceId } : {})
 			});
 			if (history) {
 				contextName ??= history.context.name;
@@ -218,6 +220,11 @@ async function loadPlayerEvidence(
 	}
 
 	result.league = aggregatePlayerLeague(league.matches, player, context.input.contextSourceId);
+	if (!player.teamSourceId && league.matches.length > 0) {
+		warnings.push(
+			'No provider team id for this membership; the current-team relation is unconfirmed, so league evidence is treated as earlier-team evidence.'
+		);
+	}
 	const teamName = latestTeamName(league.matches);
 	if (teamName) result.teamName = teamName;
 
@@ -260,6 +267,12 @@ async function loadPlayerEvidence(
 	}
 	if (pub.totals.skipped > 0) {
 		warnings.push(`OpenDota skipped ${pub.totals.skipped} malformed match row(s).`);
+	}
+	const omittedLeague = Math.max(0, pub.totals.league - pub.totals.knownLeague);
+	if (omittedLeague > 0) {
+		warnings.push(
+			`OpenDota returned ${omittedLeague} league/custom game(s) that were omitted from pub evidence; import the matching league series to use them.`
+		);
 	}
 	if (pub.pub.length === 0) {
 		warnings.push('No recent public pub games were available for this account.');

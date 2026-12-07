@@ -76,6 +76,7 @@
 	function buildEvidenceRequest(): EvidenceRequest | undefined {
 		const matchup = activeMatchup(store.workspace);
 		const context = store.activeContext;
+		const own = store.ourTeam;
 		const opponent = store.opponentTeam;
 		if (!matchup || !context?.sourceId || !opponent?.sourceId) return undefined;
 
@@ -108,6 +109,7 @@
 		return {
 			contextSourceId: context.sourceId,
 			...(context.name ? { contextName: context.name } : {}),
+			...(own?.sourceId ? { ownTeamSourceId: own.sourceId } : {}),
 			opponentTeamSourceId: opponent.sourceId,
 			...(opponent.name ? { opponentTeamName: opponent.name } : {}),
 			players: entries
@@ -458,10 +460,15 @@
 						<span class={badgeManualClass}>{evidence.players.length} player(s)</span>
 						<span class={badgeManualClass}>{evidence.team.length} team hero(s)</span>
 					</div>
-					{#if evidence.warnings.length > 0}
+					{#if evidence.warnings.length > 0 || evidence.players.some((player) => player.warnings.length > 0)}
 						<ul class="mt-2 space-y-1 text-xs leading-relaxed text-gold">
 							{#each evidence.warnings as warning (warning)}
 								<li>{warning}</li>
+							{/each}
+							{#each evidence.players as player (player.playerId)}
+								{#each player.warnings as warning (`${player.playerId}-${warning}`)}
+									<li>{player.name}: {warning}</li>
+								{/each}
 							{/each}
 						</ul>
 					{/if}

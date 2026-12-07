@@ -197,6 +197,21 @@ describe('buildDangerRecommendations', () => {
 		);
 	});
 
+	it('does not label a team-plus-pub recommendation as pub-only', () => {
+		const recommendations = buildDangerRecommendations(
+			evidence({
+				team: [teamHero(60, { games: 4, picks: 3 })],
+				players: [player('opp-1', { pub: [pub(60, 20, 10)] })]
+			})
+		);
+
+		const hero = recommendations.find((entry) => entry.heroId === 60);
+		expect(hero?.source).toBe('team');
+		expect(hero?.source).not.toBe('pub');
+		expect(hero?.explanation).toContain('Current team:');
+		expect(hero?.explanation).toContain('Pub player-games across opponents: 20');
+	});
+
 	it('keeps output deterministic for identical inputs', () => {
 		const fixture = evidence({
 			team: [teamHero(50, { games: 5, picks: 2, bans: 1 })],

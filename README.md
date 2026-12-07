@@ -174,6 +174,16 @@ Task 07 adds a pure recommendation layer on top of the manual workspace:
 - If the database or OpenDota fails, the route returns a warning/error and the
   manual report remains usable. The provider still serves stale cached pub
   history with its original timestamp when upstream is unavailable.
+- The endpoint has a shared database-backed allowance in
+  `report_evidence_usage`: one rolling hour, 60 report loads, at most 12
+  OpenDota account ids per report, and at most 30 new distinct account ids per
+  client window. Only a SHA-256 hash of the adapter client address is stored,
+  never the raw address. Repeating the same account ids does not spend more
+  distinct-account allowance and normally remains an OpenDota cache hit.
+  Exhausted clients receive HTTP 429 with `Retry-After` before a provider is
+  created, so no upstream quota is spent. If the shared quota store cannot be
+  read, the endpoint fails closed with HTTP 503 and leaves the manual report
+  untouched.
 
 ## Database setup and migrations
 
@@ -206,9 +216,10 @@ npm run db:generate
 ```
 
 Migrations live in `drizzle/`, configuration lives in `drizzle.config.ts`, the
-refetchable cache table is `provider_cache`, and durable league history uses the
-`league_*` tables. The memory backend has no migrations and cannot store durable
-league history.
+refetchable cache table is `provider_cache`, durable league history uses the
+`league_*` tables, and the report-evidence allowance uses
+`report_evidence_usage`. The memory backend has no migrations and cannot store
+durable league history or enforce the shared allowance.
 
 ## External services guide
 

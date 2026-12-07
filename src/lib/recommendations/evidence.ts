@@ -86,6 +86,8 @@ export interface EvidenceRequestPlayer {
 export interface EvidenceRequest {
 	contextSourceId?: string;
 	contextName?: string;
+	/** Our team in the current matchup; identifies true head-to-head matches. */
+	ownTeamSourceId?: string;
 	opponentTeamSourceId?: string;
 	opponentTeamName?: string;
 	players: EvidenceRequestPlayer[];

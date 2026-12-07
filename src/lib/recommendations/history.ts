@@ -53,7 +53,7 @@ export const DANGER_WEIGHTS = {
 } as const;
 
 export type DangerConfidence = 'low' | 'medium' | 'high';
-export type DangerSource = 'team' | 'league' | 'pub';
+export type DangerSource = 'team' | 'league' | 'pub' | 'mixed';
 
 export interface PreferenceSupplement extends PickPreferenceSupplement {
 	score: number;
@@ -424,8 +424,7 @@ export function buildDangerRecommendations(evidence: ReportEvidence): DangerReco
 		}
 
 		const confidence = dangerConfidence(team?.games ?? 0, totalGames);
-		const source: DangerSource =
-			team && teamScore >= maxPlayerScore ? 'team' : leagueGames > 0 ? 'league' : 'pub';
+		const source = dangerSource(teamScore, maxPlayerScore, leagueGames, pubGames);
 
 		recommendations.push({
 			heroId,
@@ -472,6 +471,29 @@ function dangerConfidence(teamGames: number, playerGames: number): DangerConfide
 	return 'low';
 }
 
+/**
+ * Labels the mix that actually produced the rank. A team contribution can be
+ * combined with player pub history, so it must not be reported as pub-only just
+ * because the player sample happens to be pub.
+ */
+function dangerSource(
+	teamScore: number,
+	maxPlayerScore: number,
+	leagueGames: number,
+	pubGames: number
+): DangerSource {
+	const teamShare = teamScore * DANGER_WEIGHTS.teamShare;
+	const playerShare = maxPlayerScore * DANGER_WEIGHTS.playerShare;
+
+	if (teamShare > 0 && playerShare > 0) {
+		return teamShare >= playerShare * 1.5 ? 'team' : 'mixed';
+	}
+	if (teamShare > 0) return 'team';
+	if (leagueGames > 0 && pubGames > 0) return 'mixed';
+	if (leagueGames > 0) return 'league';
+	return 'pub';
+}
+
 function dangerExplanation(
 	team: DangerTeamContribution | undefined,
 	players: readonly DangerPlayerContribution[],
@@ -489,10 +511,12 @@ function dangerExplanation(
 		);
 	}
 	if (leagueGames > 0) {
-		parts.push(`League: ${leagueGames} game(s), ${leagueWins}-${leagueGames - leagueWins}.`);
+		parts.push(
+			`League player-games across opponents: ${leagueGames}, ${leagueWins}-${leagueGames - leagueWins}.`
+		);
 	}
 	if (pubGames > 0) {
-		parts.push(`Pub: ${pubGames} game(s), ${pubWins}-${pubGames - pubWins}.`);
+		parts.push(`Pub player-games across opponents: ${pubGames}, ${pubWins}-${pubGames - pubWins}.`);
 	}
 	if (players.length > 0) {
 		const names = players

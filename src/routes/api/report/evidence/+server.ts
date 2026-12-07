@@ -2,9 +2,9 @@ import { json } from '@sveltejs/kit';
 import { getOpenDotaProvider } from '../../../../lib/server/providers/opendota/provider';
 import {
 	EvidenceInputError,
-	buildReportEvidence,
 	validateEvidenceRequest
 } from '../../../../lib/server/report/evidence';
+import { processEvidenceRequest } from '../../../../lib/server/report/evidence-endpoint';
 import { getLeagueDatabase } from '../../../../lib/server/storage/db/league-database';
 import type { RequestHandler } from './$types';
 
@@ -12,10 +12,11 @@ import type { RequestHandler } from './$types';
  * Narrow evidence endpoint for the manual report.
  *
  * It accepts only ids that already exist in the browser workspace, returns
- * normalized league/pub evidence, and never writes workspace data. A missing
- * database or provider leaves the manual report untouched on the client.
+ * normalized league/pub evidence, and never writes workspace data. A shared
+ * database-backed client allowance is consumed before the OpenDota provider is
+ * created, so a rejected request cannot spend upstream quota.
  */
-export const POST: RequestHandler = async ({ request }) => {
+export const POST: RequestHandler = async ({ request, getClientAddress }) => {
 	let body: unknown;
 	try {
 		body = await request.json();
@@ -24,10 +25,26 @@ export const POST: RequestHandler = async ({ request }) => {
 	}
 
 	try {
-		const input = validateEvidenceRequest(body);
-		const [db, openDota] = await Promise.all([getLeagueDatabase(), getOpenDotaProvider()]);
-		const evidence = await buildReportEvidence(input, { db, openDota });
-		return json(evidence);
+		// Validate before opening the database so malformed bodies stay cheap.
+		validateEvidenceRequest(body);
+		const db = await getLeagueDatabase();
+		let clientAddress: string | undefined;
+		try {
+			clientAddress = getClientAddress();
+		} catch {
+			clientAddress = undefined;
+		}
+
+		const result = await processEvidenceRequest(body, {
+			db,
+			getOpenDota: getOpenDotaProvider,
+			...(clientAddress ? { clientAddress } : {})
+		});
+
+		return json(result.body, {
+			status: result.status,
+			...(result.headers ? { headers: result.headers } : {})
+		});
 	} catch (error) {
 		if (error instanceof EvidenceInputError) {
 			return json({ error: error.message }, { status: 400 });

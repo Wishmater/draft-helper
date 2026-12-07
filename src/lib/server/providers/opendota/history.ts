@@ -25,6 +25,8 @@ export interface HeroHistoryTotals {
 	league: number;
 	custom: number;
 	pub: number;
+	/** League games recognised by a supplied durable match id. */
+	knownLeague: number;
 	duplicates: number;
 	skipped: number;
 }
@@ -67,6 +69,7 @@ export function normalizePlayerHeroHistory(
 	let leagueGames = 0;
 	let customGames = 0;
 	let pubGames = 0;
+	let knownLeagueGames = 0;
 
 	for (const match of matches) {
 		if (seenMatches.has(match.matchId)) {
@@ -76,6 +79,7 @@ export function normalizePlayerHeroHistory(
 		seenMatches.add(match.matchId);
 
 		const win = match.playerSlot < 128 === match.radiantWin;
+		const knownLeague = knownLeagueIds.has(match.matchId);
 		const bucket = scopeFor(match, knownLeagueIds);
 
 		if (bucket === 'pub') {
@@ -86,6 +90,7 @@ export function normalizePlayerHeroHistory(
 
 		addGame(league, match, win);
 		leagueGames += 1;
+		if (knownLeague) knownLeagueGames += 1;
 		if (bucket === 'custom') customGames += 1;
 	}
 
@@ -99,6 +104,7 @@ export function normalizePlayerHeroHistory(
 			league: leagueGames,
 			custom: customGames,
 			pub: pubGames,
+			knownLeague: knownLeagueGames,
 			duplicates,
 			skipped: options.skippedRows ?? 0
 		}

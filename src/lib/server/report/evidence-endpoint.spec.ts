@@ -1,0 +1,124 @@
+import { join } from 'node:path';
+import { PGlite } from '@electric-sql/pglite';
+import { drizzle } from 'drizzle-orm/pglite';
+import { migrate } from 'drizzle-orm/pglite/migrator';
+import { describe, expect, it, vi } from 'vitest';
+import type { OpenDotaProvider } from '../providers/opendota/provider';
+import * as schema from '../storage/db/schema';
+import { processEvidenceRequest } from './evidence-endpoint';
+import { DEFAULT_EVIDENCE_QUOTA_LIMITS, type EvidenceQuotaLimits } from './quota';
+
+const MIGRATIONS_FOLDER = join(process.cwd(), 'drizzle');
+const T0 = new Date('2026-12-06T12:00:00.000Z');
+
+async function openDatabase() {
+	const client = new PGlite();
+	const db = drizzle(client, { schema });
+	await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+	return { client, db };
+}
+
+function limits(overrides: Partial<EvidenceQuotaLimits> = {}): EvidenceQuotaLimits {
+	return { ...DEFAULT_EVIDENCE_QUOTA_LIMITS, ...overrides };
+}
+
+function body(accountIds: number[], ownTeamSourceId = 'our-team') {
+	return {
+		contextSourceId: 'season-a',
+		ownTeamSourceId,
+		opponentTeamSourceId: 'opp-team',
+		players: accountIds.map((accountId, index) => ({
+			playerId: `player-${index}`,
+			side: index === 0 ? 'opponent' : 'us',
+			name: `Player ${index}`,
+			position: 1,
+			teamSourceId: index === 0 ? 'opp-team' : 'our-team',
+			openDotaAccountId: accountId
+		}))
+	};
+}
+
+function fakeProvider() {
+	const getPlayerHeroHistory = vi.fn((accountId: number) =>
+		Promise.resolve({
+			accountId,
+			league: [],
+			pub: [],
+			totals: {
+				fetched: 0,
+				unique: 0,
+				league: 0,
+				custom: 0,
+				pub: 0,
+				knownLeague: 0,
+				duplicates: 0,
+				skipped: 0
+			},
+			fetchedAt: T0.toISOString(),
+			stale: false
+		})
+	);
+	const provider: OpenDotaProvider = {
+		getPlayerHeroHistory,
+		getMatchDetails: vi.fn(() => Promise.reject(new Error('not used'))),
+		getHeroConstants: vi.fn(() => Promise.reject(new Error('not used')))
+	};
+	return { provider, getPlayerHeroHistory };
+}
+
+describe('processEvidenceRequest quota integration', () => {
+	it('allows repeated reports with the same ids and rejects before any upstream call on exhaustion', async () => {
+		const { client, db } = await openDatabase();
+		try {
+			const { provider, getPlayerHeroHistory } = fakeProvider();
+			const getOpenDota = vi.fn(() => Promise.resolve(provider));
+			const options = {
+				db,
+				getOpenDota,
+				clientAddress: '203.0.113.30',
+				now: () => T0,
+				limits: limits({ maxRequests: 2 })
+			};
+
+			const first = await processEvidenceRequest(body([1000]), options);
+			const second = await processEvidenceRequest(body([1000]), options);
+			const third = await processEvidenceRequest(body([1000]), options);
+
+			expect(first.status).toBe(200);
+			expect(second.status).toBe(200);
+			expect(third.status).toBe(429);
+			expect(third.headers?.['retry-after']).toBe('3600');
+			expect(third.body).toMatchObject({ reason: 'request-limit', limit: 2 });
+			expect(getOpenDota).toHaveBeenCalledTimes(2);
+			expect(getPlayerHeroHistory).toHaveBeenCalledTimes(2);
+		} finally {
+			await client.close();
+		}
+	});
+
+	it('rejects a new distinct account at the allowance boundary without creating a provider', async () => {
+		const { client, db } = await openDatabase();
+		try {
+			const { provider, getPlayerHeroHistory } = fakeProvider();
+			const getOpenDota = vi.fn(() => Promise.resolve(provider));
+			const options = {
+				db,
+				getOpenDota,
+				clientAddress: '203.0.113.31',
+				now: () => T0,
+				limits: limits({ maxDistinctAccounts: 1 })
+			};
+
+			const first = await processEvidenceRequest(body([1000]), options);
+			const second = await processEvidenceRequest(body([2000]), options);
+
+			expect(first.status).toBe(200);
+			expect(second.status).toBe(429);
+			expect(second.body).toMatchObject({ reason: 'account-limit', limit: 1 });
+			expect(getOpenDota).toHaveBeenCalledTimes(1);
+			expect(getPlayerHeroHistory).toHaveBeenCalledTimes(1);
+		} finally {
+			await client.close();
+		}
+	});
+});

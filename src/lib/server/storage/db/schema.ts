@@ -50,6 +50,28 @@ export type NewProviderCacheRow = typeof providerCache.$inferInsert;
 
 const timestampColumn = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' });
 
+/**
+ * Shared per-client allowance for the report-evidence endpoint.
+ *
+ * Only a salted/hashed client key is stored, never a raw IP. The rolling window
+ * tracks request count and distinct OpenDota account ids so repeating the same
+ * report is cheap while discovering many new accounts is bounded across
+ * serverless instances. Rows are ordinary PostgreSQL data, not provider cache.
+ */
+export const reportEvidenceUsage = pgTable(
+	'report_evidence_usage',
+	{
+		clientKey: text('client_key').primaryKey(),
+		windowStart: timestampColumn('window_start').notNull(),
+		requestCount: integer('request_count').notNull(),
+		accountIds: jsonb('account_ids').$type<number[]>().notNull(),
+		updatedAt: timestampColumn('updated_at').notNull()
+	},
+	(table) => [index('report_evidence_usage_window_idx').on(table.windowStart)]
+);
+
+export type ReportEvidenceUsageRow = typeof reportEvidenceUsage.$inferSelect;
+
 /** One provider league/season identity. GGD2L exposes a season id today. */
 export const leagueContexts = pgTable(
 	'league_contexts',

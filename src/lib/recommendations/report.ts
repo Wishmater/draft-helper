@@ -83,7 +83,9 @@ export function buildManualReport(workspace: Workspace, evidence?: ReportEvidenc
 
 	const dangerRecommendations = evidence ? buildDangerRecommendations(evidence) : [];
 	const recommendationByPlayerHero = new Map<string, DangerRecommendation>();
+	const recommendationByHero = new Map<number, DangerRecommendation>();
 	for (const recommendation of dangerRecommendations) {
+		recommendationByHero.set(recommendation.heroId, recommendation);
 		for (const player of recommendation.players) {
 			recommendationByPlayerHero.set(
 				dangerKey(player.playerId, recommendation.heroId),
@@ -92,12 +94,17 @@ export function buildManualReport(workspace: Workspace, evidence?: ReportEvidenc
 		}
 	}
 
+	const attachedManualEvidence = new Set<number>();
 	const manualDangerBans: ManualDangerBan[] = opponentScout.flatMap(
 		({ player, membership, heroes }) =>
 			heroes
 				.filter((hero) => hero.source === 'manual')
 				.map((hero) => {
-					const evidenceMatch = recommendationByPlayerHero.get(dangerKey(player.id, hero.heroId));
+					const directEvidence = recommendationByPlayerHero.get(dangerKey(player.id, hero.heroId));
+					const evidenceMatch = attachedManualEvidence.has(hero.heroId)
+						? undefined
+						: (directEvidence ?? recommendationByHero.get(hero.heroId));
+					if (evidenceMatch) attachedManualEvidence.add(hero.heroId);
 					return {
 						heroId: hero.heroId,
 						heroName: heroDisplayName(hero.heroId, hero.heroName),

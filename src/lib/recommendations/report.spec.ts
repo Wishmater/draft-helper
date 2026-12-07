@@ -303,6 +303,31 @@ describe('buildManualReport with history evidence', () => {
 		expect(report.dangerBans[3]?.evidence?.players[0]?.playerId).toBe('opp-1');
 	});
 
+	it('does not let a manual entry hide another opponent’s data evidence for the same hero', () => {
+		const report = buildManualReport(
+			workspace(),
+			evidence({
+				players: [
+					{
+						playerId: 'opp-2',
+						side: 'opponent',
+						name: 'Delta',
+						position: 2,
+						league: [leagueSample(30, 6, 5)],
+						pub: [],
+						warnings: []
+					}
+				]
+			})
+		);
+
+		const heroThirty = report.dangerBans.filter((ban) => ban.heroId === 30);
+		expect(heroThirty).toHaveLength(1);
+		expect(heroThirty[0]?.source).toBe('manual');
+		expect(heroThirty[0]?.playerId).toBe('opp-1');
+		expect(heroThirty[0]?.evidence?.players.map((player) => player.playerId)).toContain('opp-2');
+	});
+
 	it('keeps one global player+position pool shared across team memberships', () => {
 		const base = workspace();
 		const second: Workspace = {

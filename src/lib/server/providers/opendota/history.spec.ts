@@ -51,6 +51,7 @@ describe('normalizePlayerHeroHistory', () => {
 			league: 1,
 			custom: 0,
 			pub: 2,
+			knownLeague: 0,
 			duplicates: 0,
 			skipped: 0
 		});
@@ -67,6 +68,7 @@ describe('normalizePlayerHeroHistory', () => {
 		expect(history.pub.map((stat) => stat.games)).toEqual([1]);
 		expect(history.totals.league).toBe(1);
 		expect(history.totals.pub).toBe(1);
+		expect(history.totals.knownLeague).toBe(1);
 	});
 
 	it('keeps custom and practice lobbies out of pub and counts them separately', () => {
@@ -109,6 +111,7 @@ describe('normalizePlayerHeroHistory', () => {
 			league: 0,
 			custom: 0,
 			pub: 0,
+			knownLeague: 0,
 			duplicates: 0,
 			skipped: 0
 		});

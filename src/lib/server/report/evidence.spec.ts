@@ -169,6 +169,7 @@ describe('buildReportEvidence', () => {
 				{
 					contextSourceId: 'season-a',
 					contextName: 'Season A',
+					ownTeamSourceId: 'our-team',
 					opponentTeamSourceId: 'opp-team',
 					opponentTeamName: 'Opponent Team',
 					players: [
@@ -196,11 +197,17 @@ describe('buildReportEvidence', () => {
 			expect(evidence.team.find((entry) => entry.heroId === 30)).toMatchObject({
 				games: 1,
 				picks: 1,
-				bans: 0
+				bans: 0,
+				headToHeadGames: 1,
+				headToHeadPicks: 1,
+				headToHeadBans: 0
 			});
 			expect(evidence.team.find((entry) => entry.heroId === 31)).toMatchObject({
 				picks: 0,
-				bans: 1
+				bans: 1,
+				headToHeadGames: 1,
+				headToHeadPicks: 0,
+				headToHeadBans: 1
 			});
 
 			const opponent = evidence.players.find((entry) => entry.playerId === 'opp-1');
@@ -217,6 +224,72 @@ describe('buildReportEvidence', () => {
 			// OpenDota lobby fields look public, so only PUB_MATCH_ID remains.
 			expect(opponent?.pub).toEqual([expect.objectContaining({ heroId: 30, games: 1, wins: 1 })]);
 			expect(opponent?.warnings).toEqual([]);
+		} finally {
+			await client.close();
+		}
+	});
+
+	it('does not fabricate head-to-head matches when our team id is absent', async () => {
+		const { client, db } = await openDatabase();
+		try {
+			await seedLeague(db);
+			const provider = new DefaultOpenDotaProvider({
+				client: fakeClient(),
+				cache: createMemoryCacheStore(),
+				now: () => T0
+			});
+
+			const evidence = await buildReportEvidence(
+				{
+					contextSourceId: 'season-a',
+					opponentTeamSourceId: 'opp-team',
+					players: []
+				},
+				{ db, openDota: provider, now: () => T0 }
+			);
+
+			expect(evidence.team.length).toBeGreaterThan(0);
+			for (const hero of evidence.team) {
+				expect(hero.headToHeadGames).toBe(0);
+				expect(hero.headToHeadPicks).toBe(0);
+				expect(hero.headToHeadBans).toBe(0);
+			}
+			expect(new Set(evidence.team.map((hero) => hero.heroId)).size).toBe(evidence.team.length);
+		} finally {
+			await client.close();
+		}
+	});
+
+	it('warns instead of silently treating unconfirmed current-team history as certain', async () => {
+		const { client, db } = await openDatabase();
+		try {
+			await seedLeague(db);
+			const provider = new DefaultOpenDotaProvider({
+				client: fakeClient(),
+				cache: createMemoryCacheStore(),
+				now: () => T0
+			});
+
+			const evidence = await buildReportEvidence(
+				{
+					contextSourceId: 'season-a',
+					opponentTeamSourceId: 'opp-team',
+					players: [
+						{
+							playerId: 'opp-1',
+							side: 'opponent',
+							name: 'Opp Player',
+							position: 2,
+							openDotaAccountId: 2000
+						}
+					]
+				},
+				{ db, openDota: provider, now: () => T0 }
+			);
+
+			const opponent = evidence.players[0];
+			expect(opponent?.league.every((sample) => sample.teamRelation === 'earlier')).toBe(true);
+			expect(opponent?.warnings.join(' ')).toContain('current-team relation is unconfirmed');
 		} finally {
 			await client.close();
 		}
@@ -254,6 +327,55 @@ describe('buildReportEvidence', () => {
 			expect(opponent?.league).toHaveLength(1);
 			expect(opponent?.pub).toEqual([]);
 			expect(opponent?.warnings.join(' ')).toContain('Recent pub history could not be loaded');
+		} finally {
+			await client.close();
+		}
+	});
+
+	it('warns when league/custom pub rows were omitted and not durably imported', async () => {
+		const { client, db } = await openDatabase();
+		try {
+			const openDota: OpenDotaProvider = {
+				getPlayerHeroHistory: (accountId) =>
+					Promise.resolve({
+						accountId,
+						league: [],
+						pub: [],
+						totals: {
+							fetched: 3,
+							unique: 3,
+							league: 2,
+							custom: 1,
+							pub: 0,
+							knownLeague: 0,
+							duplicates: 0,
+							skipped: 0
+						},
+						fetchedAt: T0.toISOString(),
+						stale: false
+					}),
+				getMatchDetails: () => Promise.reject(new Error('not used')),
+				getHeroConstants: () => Promise.reject(new Error('not used'))
+			};
+
+			const evidence = await buildReportEvidence(
+				{
+					players: [
+						{
+							playerId: 'opp-1',
+							side: 'opponent',
+							name: 'Opp Player',
+							openDotaAccountId: 2000
+						}
+					]
+				},
+				{ db, openDota, now: () => T0 }
+			);
+
+			expect(evidence.players[0]?.pub).toEqual([]);
+			expect(evidence.players[0]?.warnings.join(' ')).toContain(
+				'2 league/custom game(s) that were omitted from pub evidence'
+			);
 		} finally {
 			await client.close();
 		}
