@@ -2,7 +2,7 @@
 	import './layout.css';
 	import { resolve } from '$app/paths';
 	import favicon from '#lib/assets/favicon.svg';
-	import { appName, repositoryUrl } from '#lib';
+	import { appName, dota2Url, ggd2lUrl, openDotaUrl, planUrl, repositoryUrl } from '#lib';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
@@ -87,20 +87,56 @@
 	</main>
 
 	<footer class="border-t border-line-subtle">
-		<div
-			class="mx-auto flex max-w-6xl flex-col gap-2 px-4 py-6 text-sm text-muted sm:flex-row sm:items-center sm:justify-between sm:px-6"
-		>
+		<div class="mx-auto max-w-6xl px-4 py-6 text-sm text-muted sm:px-6">
 			<p>
-				{appName} is an independent fan project. Not affiliated with Valve or GGD2L.
+				{appName} is an independent fan project. Not affiliated with Valve or GGD2L. Public rosters come
+				from GGD2L pages; match history and hero statistics come from OpenDota.
 			</p>
-			<a
-				href={repositoryUrl}
-				class="rounded-md text-info transition-colors hover:text-ink"
-				rel="external noreferrer"
-				target="_blank"
+			<nav
+				aria-label="Project and data sources"
+				class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2"
 			>
-				Source on GitHub
-			</a>
+				<a
+					href={repositoryUrl}
+					class="rounded-md text-info transition-colors hover:text-ink"
+					rel="external noreferrer"
+					target="_blank"
+				>
+					Source on GitHub
+				</a>
+				<a
+					href={ggd2lUrl}
+					class="rounded-md text-info transition-colors hover:text-ink"
+					rel="external noreferrer"
+					target="_blank"
+				>
+					GGD2L
+				</a>
+				<a
+					href={openDotaUrl}
+					class="rounded-md text-info transition-colors hover:text-ink"
+					rel="external noreferrer"
+					target="_blank"
+				>
+					OpenDota
+				</a>
+				<a
+					href={dota2Url}
+					class="rounded-md text-info transition-colors hover:text-ink"
+					rel="external noreferrer"
+					target="_blank"
+				>
+					Dota 2
+				</a>
+				<a
+					href={planUrl}
+					class="rounded-md text-info transition-colors hover:text-ink"
+					rel="external noreferrer"
+					target="_blank"
+				>
+					Implementation plan
+				</a>
+			</nav>
 		</div>
 	</footer>
 </div>

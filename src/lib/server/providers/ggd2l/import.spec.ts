@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createMemoryCacheStore } from '../../storage/db/cache-store';
+import { Ggd2lError } from './client';
 import { DefaultGgd2lProvider } from './provider';
 import { importGgd2lProfile, parseGgd2lProfileInput } from './import';
 
@@ -187,6 +188,52 @@ describe('importGgd2lProfile', () => {
 		expect(result.ourTeam?.id).toBe('team-1');
 		expect(result.ourRoster?.players).toHaveLength(1);
 		expect(result.warnings.map((warning) => warning.code)).toContain('team-page-failed');
+	});
+
+	it('keeps a partial roster when the team page markup is malformed', async () => {
+		const map = pages();
+		map.set(
+			'teams/team-1',
+			'<html><body><main><p>This page did not render its usual content.</p></main></body></html>'
+		);
+		const { provider } = providerFor(map);
+
+		const result = await importGgd2lProfile('profile-1', { provider, now: () => T0 });
+
+		expect(result.player.name).toBe('Alpha');
+		expect(result.ourTeam?.id).toBe('team-1');
+		expect(result.ourRoster?.players).toHaveLength(1);
+		expect(result.ourRoster?.players[0]).toMatchObject({
+			sourceId: 'profile-1',
+			openDotaAccountId: 111
+		});
+		expect(result.warnings.some((warning) => warning.stage === 'team')).toBe(true);
+	});
+
+	it('keeps the import when one roster profile is rate-limited', async () => {
+		const map = pages();
+		const loadPage = providerFor(map).getPage;
+		const getPage = vi.fn((kind: string, id: string) => {
+			if (kind === 'players' && id === 'player-2') {
+				return Promise.reject(
+					new Ggd2lError('upstream-error', 'GGD2L rate limit was reached.', { status: 429 })
+				);
+			}
+			return loadPage(kind, id);
+		});
+		const provider = new DefaultGgd2lProvider({
+			client: { getPage },
+			cache: createMemoryCacheStore(),
+			now: () => T0
+		});
+
+		const result = await importGgd2lProfile('profile-1', { provider, now: () => T0 });
+
+		expect(result.ourRoster?.players).toHaveLength(2);
+		expect(result.ourRoster?.players[1]).toMatchObject({ sourceId: 'player-2', name: 'Bravo' });
+		expect(result.ourRoster?.players[1]?.openDotaAccountId).toBeUndefined();
+		expect(result.warnings.map((warning) => warning.code)).toContain('player-page-failed');
+		expect(result.stages.find((stage) => stage.stage === 'source-ids')?.status).toBe('partial');
 	});
 
 	it('does not import our own team as the opponent when the match page is partial', async () => {

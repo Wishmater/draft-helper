@@ -32,6 +32,7 @@
 	let evidenceState = $state<'idle' | 'loading' | 'ready' | 'error'>('idle');
 	let evidenceError = $state('');
 	let lastRequestedKey = '';
+	let evidenceRequestId = 0;
 
 	const report = $derived(buildManualReport(store.workspace, evidence));
 	const plannedHeroCount = $derived(
@@ -58,6 +59,9 @@
 
 		const request = buildEvidenceRequest();
 		if (!request) {
+			// Invalidate any request that is still in flight so a late response
+			// cannot repopulate evidence for a matchup that is no longer active.
+			evidenceRequestId += 1;
 			if (evidence) {
 				evidence = undefined;
 				evidenceState = 'idle';
@@ -126,6 +130,7 @@
 
 	async function refreshEvidence(request = buildEvidenceRequest()): Promise<void> {
 		if (!request) return;
+		const requestId = ++evidenceRequestId;
 		lastRequestedKey = JSON.stringify(request);
 		evidenceState = 'loading';
 		evidenceError = '';
@@ -137,6 +142,7 @@
 				body: JSON.stringify(request)
 			});
 			const payload: unknown = await response.json();
+			if (requestId !== evidenceRequestId) return;
 			if (!response.ok) {
 				const message =
 					typeof payload === 'object' && payload !== null && 'error' in payload
@@ -148,6 +154,7 @@
 			evidence = payload as ReportEvidence;
 			evidenceState = 'ready';
 		} catch (caught) {
+			if (requestId !== evidenceRequestId) return;
 			evidenceError =
 				caught instanceof Error ? caught.message : 'League and pub evidence could not be loaded.';
 			evidenceState = 'error';
@@ -183,7 +190,7 @@
 </script>
 
 <svelte:head>
-	<title>{appName} — manual draft workspace</title>
+	<title>{appName} — Dota 2 draft scouting</title>
 	<meta name="description" content={appDescription} />
 </svelte:head>
 
@@ -417,7 +424,11 @@
 				</div>
 			</div>
 
-			<div class={`${cardClass} mt-3 p-3`} aria-labelledby="evidence-heading">
+			<div
+				class={`${cardClass} mt-3 p-3`}
+				aria-labelledby="evidence-heading"
+				aria-busy={evidenceState === 'loading'}
+			>
 				<div class="flex flex-wrap items-center gap-2">
 					<div class="min-w-0 flex-1">
 						<h3 id="evidence-heading" class="font-display text-sm tracking-wide text-ink uppercase">
@@ -428,19 +439,22 @@
 							the manual report.
 						</p>
 					</div>
-					{#if evidenceState === 'loading'}
-						<span class={badgeGoldClass} role="status">Loading evidence…</span>
-					{:else if evidenceState === 'ready'}
-						<span class={badgeSuccessClass}>Evidence loaded</span>
-					{:else if evidenceState === 'error'}
-						<span class={badgeDangerClass}>Evidence unavailable</span>
-					{:else}
-						<span class={badgeManualClass}>Manual only</span>
-					{/if}
+					<span aria-live="polite" role="status">
+						{#if evidenceState === 'loading'}
+							<span class={badgeGoldClass}>Loading evidence…</span>
+						{:else if evidenceState === 'ready'}
+							<span class={badgeSuccessClass}>Evidence loaded</span>
+						{:else if evidenceState === 'error'}
+							<span class={badgeDangerClass}>Evidence unavailable</span>
+						{:else}
+							<span class={badgeManualClass}>Manual only</span>
+						{/if}
+					</span>
 					<button
 						type="button"
 						class={buttonSecondaryClass}
 						disabled={evidenceState === 'loading'}
+						aria-busy={evidenceState === 'loading'}
 						onclick={() => void refreshEvidence()}
 					>
 						Refresh evidence
@@ -624,12 +638,13 @@
 						About this build
 					</h2>
 					<p class="mt-1 text-xs leading-relaxed text-muted">
-						Task 08 adds baseline-adjusted matchup protect bans below the existing manual rules.
-						Players are global identities, positions belong to team memberships, and manual
-						per-position hero pools, counters, overrides, and notes always win. Current-team league
-						actions outrank older league and pub samples; wins are supporting evidence, not proof
-						that a draft caused a result. Protect scores are ranking heuristics, not win
-						probabilities. Accounts and live drafting are not part of this build.
+						This build is a complete pre-match scouting report. Players are global identities,
+						positions belong to team memberships, and manual per-position hero pools, counters,
+						overrides, and notes always win. Current-team league actions outrank older league and
+						pub samples; wins are supporting evidence, not proof that a draft caused a result.
+						Danger and protect scores are ranking heuristics, not win probabilities. Accounts and
+						live drafting are not part of this build. Source links for GGD2L and OpenDota are in the
+						footer.
 					</p>
 				</div>
 				<a

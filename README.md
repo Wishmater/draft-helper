@@ -5,16 +5,15 @@ architecture plan lives in [plan.md](https://github.com/Wishmater/draft-helper/b
 
 ## Status
 
-Foundation, GGD2L parser spike, the complete manual report workflow, the shared
-provider cache, the Task 06A one-ID GGD2L roster import, Task 06B durable league
-history, Task 07 evidence-assisted preferences and danger bans, and Task 08
-baseline-adjusted matchup protect bans. This build contains the SvelteKit
-application shell, the Tailwind design tokens, normalized domain types, a tested
-HTML parser for public GGD2L player, team, and match pages, a versioned local
-workspace schema, a typed OpenDota client with validation/timeouts/rate-limit
-handling, and a PostgreSQL + Drizzle store for both refetchable provider pages
-and durable league records. Local development uses persistent PGlite; Vercel
-uses Neon.
+The complete pre-match scouting milestone: the manual report workflow, the
+one-ID GGD2L roster import, durable league history, evidence-assisted
+preferences and danger bans, baseline-adjusted matchup protect bans, and the
+Task 09 production-hardening pass. This build contains the SvelteKit application
+shell, the Tailwind design tokens, normalized domain types, a tested HTML parser
+for public GGD2L player, team, and match pages, a versioned local workspace
+schema, a typed OpenDota client with validation/timeouts/rate-limit handling,
+and a PostgreSQL + Drizzle store for both refetchable provider pages and durable
+league records. Local development uses persistent PGlite; Vercel uses Neon.
 
 The home page remains a no-login workspace. It stores global player identities,
 competition contexts, team-specific memberships and positions, ordered per-player
@@ -55,6 +54,24 @@ The provider cache has an explicit backend:
 without `DATABASE_URL` fails with a clear configuration error. PGlite is rejected
 on Vercel because the deployed filesystem is not persistent.
 
+Production values are exactly:
+
+| Variable                 | Required value                                       | Scope             |
+| ------------------------ | ---------------------------------------------------- | ----------------- |
+| `PROVIDER_CACHE_BACKEND` | `neon`                                               | Server only       |
+| `DATABASE_URL`           | Neon pooled connection string with `sslmode=require` | Server only       |
+| `PGLITE_DATA_DIR`        | Do not set in production                             | Local PGlite only |
+
+Vercel sets `VERCEL=1` automatically; that is how the backend defaults to Neon.
+No `PUBLIC_` database variable, API key, or Steam credential exists in this
+build.
+
+Vite and Drizzle Kit load a local `.env`. If that file sets
+`PROVIDER_CACHE_BACKEND=neon`, local commands use Neon instead of PGlite, so use
+`PROVIDER_CACHE_BACKEND=pglite npm run dev` / `... npm run db:migrate` when you
+want to stay entirely local. Never commit `.env`; only `.env.example` belongs in
+the repository.
+
 The manual workspace does not read the cache backend or call OpenDota, so it keeps
 working without PGlite files, a database, or provider credentials. A GGD2L import
 uses the same explicit cache backend for its public HTML pages.
@@ -79,8 +96,10 @@ uses the same explicit cache backend for its public HTML pages.
   overrides, and keep other saved contexts untouched. A missing opponent,
   season, changed markup, or missing OpenDota id returns partial warnings and the
   roster editors remain available for manual completion.
-- Full match-level league history is deliberately not stored in `localStorage`
-  by this task; that durable PGlite/Neon ingestion is Task 6B.
+- Full match-level league history is deliberately not stored in `localStorage`.
+  The browser keeps roster/context/series references; completed matches, players,
+  results, and ordered draft actions are written to PGlite/Neon by the bounded
+  `POST /api/league/sync` endpoint documented below.
 
 The local workspace schema is version 3. Loading a schema-2 workspace migrates
 each old side/position into an initial manual context membership without deleting
@@ -115,6 +134,11 @@ are reconciled, and only then is the marker flipped to true. A failed write is
 therefore exposed as incomplete to queries, excluded from team/player/head-to-head
 samples, and re-fetched by the next sync instead of being treated as a complete
 sample.
+
+The GGD2L import panel exposes an explicit **Sync league history** action after a
+successful import. It sends the imported context/team/series references plus the
+player id fallback and shows stored/skipped counts, request counts, and partial
+warnings. The sync is never automatic and does not alter the browser workspace.
 
 `POST /api/league/sync` accepts only GGD2L ids from a Task 06A import (or one
 player id for server-side discovery):
@@ -213,6 +237,39 @@ Task 07 adds a pure recommendation layer on top of the manual workspace:
   fails closed with HTTP 503 and leaves the manual report untouched. There is no
   shared unknown-client bucket.
 
+## Failure behavior
+
+The manual workspace is browser-local and is independent of every provider. A
+provider, database, quota, or network failure can remove data-derived
+suggestions but never the saved manual players, positions, hero pools, counters,
+overrides, notes, or the last rendered manual report.
+
+- **Malformed provider payloads:** individual bad OpenDota rows are skipped with
+  a warning; an unusable payload becomes a typed `invalid-response` error. A
+  GGD2L page with changed markup parses as a partial result instead of throwing.
+  Redirects outside the requested public GGD2L entity page, non-HTML bodies, and
+  oversized pages are rejected.
+- **Private or missing histories:** a private OpenDota profile, sparse account,
+  or missing league import produces a warning and an empty evidence slice. It is
+  never interpreted as proof that a player does not play a hero.
+- **Missing opponents or partial imports:** a missing next series, opponent,
+  season, roster player, or OpenDota id keeps the successfully imported players
+  and returns explicit stage warnings. Manual completion stays available.
+- **Stale caches:** an expired cached payload is served with `stale: true` and
+  its original `fetchedAt` timestamp when upstream is unavailable. The UI labels
+  stale pub and matchup evidence separately.
+- **Timeouts and rate limits:** provider calls time out after 10 seconds, share a
+  limit of four concurrent calls, and surface HTTP 429 as a typed error with
+  `Retry-After` where available. A GGD2L import does not retry a rate-limited
+  page in a loop.
+- **Quota failures:** the evidence endpoint returns HTTP 429 before creating an
+  OpenDota provider when the shared allowance is exhausted. A missing client
+  address or unreadable quota store returns HTTP 503. Both leave the manual
+  report unchanged.
+- **UI states:** loading, empty, partial, stale, and error states are announced
+  with status/alert roles, the previous evidence stays visible when a refresh
+  fails, and every section remains reachable with keyboard navigation.
+
 ## Database setup and migrations
 
 Local development uses PGlite and needs no hosted credentials:
@@ -277,14 +334,137 @@ durable league history or enforce the shared allowance.
 
 - **Used for:** optional one-ID roster import and league/team/player discovery through public HTML pages. No login is required for the parser.
 - **Rules:** `robots.txt` disallows `/api`, so the adapter must not use private/disallowed endpoints. Do not bulk-crawl; use targeted, cached reads.
-- **Budget:** one roster import makes at most 14 public-page requests with concurrency 4. A league sync walks at most 10 series pages and 20 linked OpenDota matches. Player/team/match pages are cached for 15 minutes in the same PGlite/Neon cache as OpenDota.
+- **Budget:** one roster import makes at most 14 public-page requests with concurrency 4. A league sync walks at most 10 series pages and 20 linked OpenDota matches. Player/team/match pages are cached for 15 minutes in the same PGlite/Neon cache as OpenDota. League sync is explicit, bounded per request, and cache-reusing, but has no account or per-client allowance in this milestone.
 - **Fallback:** any missing season, opponent, roster, or OpenDota id is reported as a partial warning. Manual team/player/position entry stays available and imports never overwrite manual rules.
 
 ### Vercel (deployment)
 
-- **Status:** deployment is Task 09, not part of the current local PGlite setup.
-- **Required environment:** set `PROVIDER_CACHE_BACKEND=neon` and `DATABASE_URL` for the deployed app.
-- **Why not PGlite:** Vercel's filesystem is not a durable database location. PGlite is rejected on Vercel; use Neon there.
+- **Adapter:** `@sveltejs/adapter-vercel` builds `.vercel/output` from `npm run build`. No `vercel.json` or Vercel CLI is required, and no new framework or deployment tooling is part of this repository.
+- **Runtime:** server routes run on the Node.js runtime pinned to `nodejs24.x` in `vite.config.ts`. They need Node APIs (`node:crypto`, the PGlite/Neon drivers) and are not edge functions.
+- **Required environment:** `PROVIDER_CACHE_BACKEND=neon` and `DATABASE_URL` (pooled, `sslmode=require`). `VERCEL=1` is set by the platform and is what makes Neon the default outside local development.
+- **Why not PGlite:** Vercel's filesystem is not a durable database location. PGlite is rejected on Vercel; selecting it there is a configuration error rather than a silent fallback.
+- **Migrations:** apply the committed `drizzle/` migrations to Neon from a trusted local shell or CI before deploying. The production build does not run migrations and no request path creates schema.
+- **Secrets:** set environment variables in the Vercel project, never in the repository. `.env` is gitignored and must not be printed in logs, screenshots, or handoff comments.
+- **Region and duration:** the default Hobby function duration is sufficient for the bounded provider work; caching and the 10-second per-call timeout keep the endpoint bounded.
+
+### Vercel CLI on NixOS (tested workaround)
+
+The Vercel CLI is not a project dependency and does not need a global install.
+Create a token at <https://vercel.com/account/tokens>, put it only in the
+gitignored `.env` as `VERCEL_TOKEN=...`, and never print the token or the Neon
+connection string. This token is only for the CLI; do not add it to the Vercel
+project. Run npm downloads inside the Nix Node shell with a throwaway cache:
+
+```sh
+cd /path/to/draft-helper
+nix develop
+export NPM_CONFIG_CACHE=/tmp/opencode/npm-cache
+set -a
+. ./.env   # exports VERCEL_TOKEN; do not echo it
+set +a
+```
+
+The `vercel` package downloads a dynamically linked native binary at
+`@vercel/vc-native-linux-x64/bin/vercel`. On this NixOS system it fails with:
+
+```text
+Could not start dynamically linked executable: .../vc-native-linux-x64/bin/vercel
+NixOS cannot run dynamically linked executables intended for generic
+linux environments out of the box.
+```
+
+The tested workaround is a temporary patched copy under `/tmp/opencode`, using
+the `nix-ld` shim and a Nix-provided glibc/gcc runtime. It does not change the
+system, profile, or project dependencies:
+
+```sh
+NIXLD="$(nix eval --raw nixpkgs#nix-ld.outPath)/bin/nix-ld"
+PATCHELF="$(nix eval --raw nixpkgs#patchelf.outPath)/bin/patchelf"
+GLIBC="$(nix eval --raw nixpkgs#glibc.outPath)"
+GCCLIB="$(nix eval --raw nixpkgs#stdenv.cc.cc.lib.outPath)"
+
+# First run downloads the CLI and may print the stub-ld error; that is expected.
+npx --yes vercel --version
+
+# Locate the current native binary rather than assuming a cache hash path.
+BIN="$(find "$NPM_CONFIG_CACHE/_npx" \
+  -path '*/@vercel/vc-native-linux-x64/bin/vercel' -type f -print -quit)"
+
+cp "$BIN" /tmp/opencode/vercel-cli
+"$PATCHELF" --set-interpreter "$NIXLD" /tmp/opencode/vercel-cli
+```
+
+Define a small wrapper for the rest of the session:
+
+```sh
+vercel_nix() {
+  NIX_LD="$GLIBC/lib/ld-linux-x86-64.so.2" \
+  NIX_LD_LIBRARY_PATH="$GLIBC/lib:$GCCLIB/lib" \
+  /tmp/opencode/vercel-cli "$@"
+}
+
+vercel_nix --version
+vercel_nix whoami
+```
+
+`vercel whoami` must print the authenticated account before deploying. Rerun
+the copy/patchelf steps after a CLI update; the `find` command follows the new
+`npx` cache directory.
+
+### Link and deploy
+
+```sh
+vercel_nix link --yes
+```
+
+This creates `.vercel/project.json` (gitignored) and a Vercel project even when
+GitHub repository linking fails because the Vercel account has no GitHub Login
+Connection. Local CLI deployment does not require GitHub linking. To enable
+automatic GitHub deploys later, add the GitHub login connection in Vercel
+account settings, then connect the repository in the project's Git settings
+(or re-run `vercel_nix link`).
+
+Set the production secrets without echoing them. The Neon value is read from the
+gitignored `.env` into the command's stdin:
+
+```sh
+printf '%s\n' 'neon' | vercel_nix env add PROVIDER_CACHE_BACKEND production
+
+set -a
+. ./.env
+set +a
+printf '%s\n' "$DATABASE_URL" | vercel_nix env add DATABASE_URL production
+```
+
+`PROVIDER_CACHE_BACKEND=neon` and `DATABASE_URL` are the only production
+application variables. Do not set `PGLITE_DATA_DIR` on Vercel, and do not use a
+`PUBLIC_` variable for the database URL. Repeat with `preview` instead of
+`production` if preview deployments should also run.
+
+Deploy and inspect the result:
+
+```sh
+vercel_nix deploy --prod --yes
+vercel_nix ls
+vercel_nix inspect <deployment-url>
+vercel_nix logs <deployment-url>
+```
+
+`vercel deploy` may write `.env.local` (for example an OIDC token). That file and
+`.vercel/` are gitignored; never commit either. Apply the committed Drizzle
+migrations to Neon before the first deployment, as described above.
+
+### Production verification checklist
+
+1. Run `npm run check`, `npm run lint`, `npm test`, and `npm run build` locally.
+2. Confirm the Neon database has migrations through the latest `drizzle/` file.
+3. Confirm the Vercel project has the two server-only environment variables above and no `PGLITE_DATA_DIR`.
+4. Open the deployed home page, add a manual player and hero, reload, and confirm the workspace persists.
+5. Import a public GGD2L profile and confirm both rosters, source links, cache/stale badges, and partial warnings render.
+6. Load evidence for a real matchup and confirm league/pub figures, low-sample labels, and OpenDota source links; repeat the request to confirm cache hits.
+7. Simulate an upstream failure (or use an account without public history) and confirm the manual report remains and the error is explained.
+8. Resize to a phone width and tab through the page: skip link, section navigation, editors, refresh, and external source links must remain usable.
+9. Check the deployed app never reports a PGlite selection and that no secret appears in the browser bundle or logs.
 
 ## Provider cache and OpenDota
 

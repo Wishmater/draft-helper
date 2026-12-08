@@ -270,11 +270,15 @@ export async function importGgd2lProfile(
 		void enriched;
 	}
 
+	const teamRoster = team?.value.data.roster ?? [];
 	const ourRoster = ourTeamRef
 		? buildRoster(
 				ourTeamRef,
 				team?.value.data.matchHistory ?? playerData.matchHistory,
-				team?.value.data.roster ?? (playerData.team ? [playerData] : []),
+				// A rendered team page with changed markup can parse with an empty
+				// roster. Keep the profile player we already have instead of
+				// dropping the whole side.
+				teamRoster.length > 0 ? teamRoster : playerData.team ? [playerData] : [],
 				detailedPlayers
 			)
 		: undefined;
@@ -302,7 +306,15 @@ export async function importGgd2lProfile(
 		)
 	);
 
-	const missingOpenDota = [...detailedPlayers.values()].filter(
+	const rosterPlayers = new Map<string, Ggd2lImportPlayer>();
+	for (const player of [
+		...(ourRoster?.players ?? []),
+		...(opponentRoster?.players ?? []),
+		...detailedPlayers.values()
+	]) {
+		rosterPlayers.set(player.sourceId, player);
+	}
+	const missingOpenDota = [...rosterPlayers.values()].filter(
 		(player) => player.openDotaAccountId === undefined
 	);
 	stages.push(
@@ -320,7 +332,7 @@ export async function importGgd2lProfile(
 		stage(
 			'history',
 			historyCount > 0 ? 'ok' : 'missing',
-			`${historyCount} league series link(s) discovered; durable match history is Task 6B`
+			`${historyCount} league series link(s) discovered; durable match history is stored by the league sync API`
 		)
 	);
 

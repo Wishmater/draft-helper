@@ -12,7 +12,9 @@ export default defineConfig({
 				runes: ({ filename }) =>
 					filename.split(/[/\\]/).includes('node_modules') ? undefined : true
 			},
-			adapter: adapter()
+			// Server routes need Node APIs (crypto, PGlite/Neon drivers), so pin the
+			// same Node runtime the project develops and builds with on Vercel.
+			adapter: adapter({ runtime: 'nodejs24.x' })
 		})
 	],
 	test: {

@@ -4,6 +4,7 @@ import { drizzle } from 'drizzle-orm/pglite';
 import { migrate } from 'drizzle-orm/pglite/migrator';
 import { describe, expect, it, vi } from 'vitest';
 import type { OpenDotaProvider } from '../providers/opendota/provider';
+import type { ProviderDatabase } from '../storage/db/cache-store';
 import * as schema from '../storage/db/schema';
 import { processEvidenceRequest } from './evidence-endpoint';
 import { DEFAULT_EVIDENCE_QUOTA_LIMITS, type EvidenceQuotaLimits } from './quota';
@@ -171,6 +172,61 @@ describe('processEvidenceRequest quota integration', () => {
 		} finally {
 			await client.close();
 		}
+	});
+
+	it('returns usable partial evidence when a private profile rejects every history call', async () => {
+		const { client, db } = await openDatabase();
+		try {
+			const provider: OpenDotaProvider = {
+				getPlayerHeroHistory: () => Promise.reject(new Error('profile is private')),
+				getMatchDetails: () => Promise.reject(new Error('not used')),
+				getHeroConstants: () => Promise.reject(new Error('not used')),
+				getHeroMatchups: () => Promise.reject(new Error('not used')),
+				getHeroStats: () => Promise.reject(new Error('not used'))
+			};
+
+			const result = await processEvidenceRequest(body([1000]), {
+				db,
+				getOpenDota: () => Promise.resolve(provider),
+				clientAddress: '203.0.113.34',
+				now: () => T0
+			});
+
+			expect(result.status).toBe(200);
+			const payload = result.body as {
+				players: Array<{ pub: unknown[]; warnings: string[] }>;
+				warnings: string[];
+			};
+			expect(payload.players[0]?.pub).toEqual([]);
+			expect(payload.players[0]?.warnings.join(' ')).toContain('profile is private');
+			expect(payload.warnings.join(' ')).toContain('No durable league draft history');
+		} finally {
+			await client.close();
+		}
+	});
+
+	it('fails before creating a provider when the shared quota store is unavailable', async () => {
+		const failingDb = {
+			insert: () => ({
+				values: () => ({
+					onConflictDoUpdate: () => ({
+						returning: () => Promise.reject(new Error('quota store unavailable'))
+					})
+				})
+			})
+		} as unknown as ProviderDatabase;
+		const { provider } = fakeProvider();
+		const getOpenDota = vi.fn(() => Promise.resolve(provider));
+
+		await expect(
+			processEvidenceRequest(body([1000]), {
+				db: failingDb,
+				getOpenDota,
+				clientAddress: '203.0.113.35',
+				now: () => T0
+			})
+		).rejects.toThrow('quota store unavailable');
+		expect(getOpenDota).not.toHaveBeenCalled();
 	});
 
 	it('never lets concurrent distinct accounts exceed the account cap', async () => {

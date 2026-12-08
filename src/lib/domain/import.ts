@@ -2,9 +2,9 @@
  * Normalized one-profile GGD2L import payload.
  *
  * This is a browser-safe shape: it contains only normalized provider data and
- * warnings, never raw HTML or server cache details. Task 6A stores the roster,
- * identities, context, and series references; durable match history stays in
- * the server database work planned for Task 6B.
+ * warnings, never raw HTML or server cache details. The browser workspace stores
+ * the roster, identities, context, and series references; durable match history
+ * is written separately to PGlite/Neon by the league sync endpoint.
  */
 
 import type { DraftPosition, SeriesRef, TeamRef } from './types';

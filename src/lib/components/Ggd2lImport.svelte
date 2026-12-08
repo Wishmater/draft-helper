@@ -1,7 +1,9 @@
 <script lang="ts">
 	import type { Ggd2lImportResult, Ggd2lImportStageStatus } from '../domain/import';
+	import type { LeagueSyncResult } from '../domain/league';
 	import type { WorkspaceStore } from '../state/workspace.svelte';
 	import { applyGgd2lImport, type Ggd2lMergeSummary } from '../workspace/import-merge';
+	import { buildLeagueSyncRequest } from '../workspace/import-sync';
 	import { matchupLabel } from '../workspace/view';
 	import {
 		badgeDangerClass,
@@ -9,6 +11,7 @@
 		badgeManualClass,
 		badgeSuccessClass,
 		buttonPrimaryClass,
+		buttonSecondaryClass,
 		cardClass,
 		inputClass,
 		labelClass
@@ -22,6 +25,9 @@
 	let summary = $state<Ggd2lMergeSummary>();
 	let error = $state('');
 	let selectedMatchupId = $state('');
+	let syncStatus = $state<'idle' | 'loading' | 'done' | 'error'>('idle');
+	let syncResult = $state<LeagueSyncResult>();
+	let syncError = $state('');
 
 	const loadingStages = [
 		'Player profile',
@@ -39,6 +45,9 @@
 		error = '';
 		result = undefined;
 		summary = undefined;
+		syncStatus = 'idle';
+		syncResult = undefined;
+		syncError = '';
 
 		try {
 			const response = await fetch('/api/ggd2l/import', {
@@ -80,6 +89,43 @@
 		selectedMatchupId = id;
 		if (id) store.selectMatchup(id);
 	}
+
+	async function syncLeagueHistory(): Promise<void> {
+		if (!result || syncStatus === 'loading') return;
+
+		syncStatus = 'loading';
+		syncError = '';
+		syncResult = undefined;
+
+		try {
+			const response = await fetch('/api/league/sync', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify(buildLeagueSyncRequest(result))
+			});
+			const payload: unknown = await response.json();
+			if (!response.ok) {
+				const message =
+					typeof payload === 'object' && payload !== null && 'error' in payload
+						? String(payload.error)
+						: 'League history could not be synced.';
+				throw new Error(message);
+			}
+
+			syncResult = payload as LeagueSyncResult;
+			syncStatus = 'done';
+		} catch (caught) {
+			syncError = caught instanceof Error ? caught.message : 'League history could not be synced.';
+			syncStatus = 'error';
+		}
+	}
+
+	const syncStored = $derived(
+		syncResult?.series.reduce((total, series) => total + series.storedMatches.length, 0) ?? 0
+	);
+	const syncSkipped = $derived(
+		syncResult?.series.reduce((total, series) => total + series.skippedMatches.length, 0) ?? 0
+	);
 </script>
 
 <section class={`${cardClass} mt-3 p-4`} aria-labelledby="ggd2l-import-heading">
@@ -177,9 +223,59 @@
 				Rosters: {result.ourRoster?.players.length ?? 0}/5 ours,
 				{result.opponentRoster?.players.length ?? 0}/5 opponent. League links: {result.ourRoster
 					?.history.length ?? 0} ours,
-				{result.opponentRoster?.history.length ?? 0} opponent. Durable match history is the next task,
-				so only roster/context references are stored now.
+				{result.opponentRoster?.history.length ?? 0} opponent. League match history is stored separately
+				in PGlite/Neon by the league sync API; this import updates only roster/context references.
 			</p>
+			<div class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+				<a
+					class="text-info hover:text-ink"
+					href={result.profileUrl}
+					target="_blank"
+					rel="external noreferrer"
+				>
+					GGD2L player ↗
+				</a>
+				{#if result.context.url}
+					<a
+						class="text-info hover:text-ink"
+						href={result.context.url}
+						target="_blank"
+						rel="external noreferrer"
+					>
+						GGD2L season ↗
+					</a>
+				{/if}
+				{#if result.ourTeam?.url}
+					<a
+						class="text-info hover:text-ink"
+						href={result.ourTeam.url}
+						target="_blank"
+						rel="external noreferrer"
+					>
+						Our team on GGD2L ↗
+					</a>
+				{/if}
+				{#if result.opponentTeam?.url}
+					<a
+						class="text-info hover:text-ink"
+						href={result.opponentTeam.url}
+						target="_blank"
+						rel="external noreferrer"
+					>
+						Opponent on GGD2L ↗
+					</a>
+				{/if}
+				{#if result.nextSeries?.url}
+					<a
+						class="text-info hover:text-ink"
+						href={result.nextSeries.url}
+						target="_blank"
+						rel="external noreferrer"
+					>
+						Next series on GGD2L ↗
+					</a>
+				{/if}
+			</div>
 			{#if summary}
 				<p class="mt-1 text-xs text-muted">
 					Merged {summary.playersAdded} new global player(s), {summary.membershipsAdded} new membership(s);
@@ -213,6 +309,82 @@
 					</ul>
 				</details>
 			{/if}
+
+			<div class="mt-3 border-t border-line-subtle pt-3">
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<div class="min-w-0 flex-1">
+						<p class="text-xs font-medium text-ink">Durable league history</p>
+						<p class="mt-0.5 text-[0.68rem] leading-relaxed text-muted">
+							Store completed matches, players, results, and ordered draft actions in PGlite/Neon.
+							This is an explicit bounded sync, not part of the roster import.
+						</p>
+					</div>
+					<button
+						type="button"
+						class={buttonSecondaryClass}
+						disabled={syncStatus === 'loading'}
+						aria-busy={syncStatus === 'loading'}
+						onclick={() => void syncLeagueHistory()}
+					>
+						{syncStatus === 'loading' ? 'Syncing…' : 'Sync league history'}
+					</button>
+				</div>
+
+				<div aria-live="polite">
+					{#if syncStatus === 'loading'}
+						<p class="mt-2 text-xs text-gold" role="status">
+							Reading public series pages and linked OpenDota matches. Existing manual work is
+							unchanged.
+						</p>
+					{:else if syncError}
+						<p
+							class="mt-2 rounded border border-danger/30 bg-danger/5 p-2 text-xs text-danger"
+							role="alert"
+						>
+							{syncError}
+							<span class="block text-muted">
+								The roster import, manual report, and any previously stored league matches are
+								unchanged.
+							</span>
+						</p>
+					{:else if syncResult}
+						<div class="mt-2 flex flex-wrap gap-1.5 text-[0.68rem]">
+							<span class={badgeSuccessClass}>{syncStored} match(es) stored</span>
+							<span class={badgeManualClass}>{syncSkipped} already stored</span>
+							<span class={badgeManualClass}>
+								{syncResult.requests.openDota.upstream} OpenDota request(s)
+							</span>
+							<span class={badgeManualClass}>
+								{syncResult.requests.ggd2l.upstream} GGD2L request(s)
+							</span>
+							{#if syncResult.warnings.length > 0 || syncResult.series.some((item) => item.warnings.length > 0)}
+								<span class={badgeGoldClass}>Partial sync warnings</span>
+							{/if}
+						</div>
+						{#if syncResult.warnings.length > 0}
+							<ul class="mt-1 space-y-1 text-xs leading-relaxed text-gold">
+								{#each syncResult.warnings as warning (warning)}
+									<li>{warning}</li>
+								{/each}
+							</ul>
+						{/if}
+						{#each syncResult.series as item (item.sourceId)}
+							{#if item.warnings.length > 0}
+								<details class="mt-1">
+									<summary class="cursor-pointer text-xs text-gold hover:text-ink">
+										Series {item.label ?? item.sourceId} warnings ({item.warnings.length})
+									</summary>
+									<ul class="mt-1 space-y-1 text-xs leading-relaxed text-muted">
+										{#each item.warnings as warning (warning)}
+											<li>{warning}</li>
+										{/each}
+									</ul>
+								</details>
+							{/if}
+						{/each}
+					{/if}
+				</div>
+			</div>
 		</div>
 	{/if}
 
