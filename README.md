@@ -339,6 +339,7 @@ durable league history or enforce the shared allowance.
 
 ### Vercel (deployment)
 
+- **Current production:** <https://drafthelper-drab.vercel.app> (public, Hobby `vercel.app` domain).
 - **Adapter:** `@sveltejs/adapter-vercel` builds `.vercel/output` from `npm run build`. No `vercel.json` or Vercel CLI is required, and no new framework or deployment tooling is part of this repository.
 - **Runtime:** server routes run on the Node.js runtime pinned to `nodejs24.x` in `vite.config.ts`. They need Node APIs (`node:crypto`, the PGlite/Neon drivers) and are not edge functions.
 - **Required environment:** `PROVIDER_CACHE_BACKEND=neon` and `DATABASE_URL` (pooled, `sslmode=require`). `VERCEL=1` is set by the platform and is what makes Neon the default outside local development.
