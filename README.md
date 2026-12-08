@@ -175,13 +175,21 @@ Task 07 adds a pure recommendation layer on top of the manual workspace:
 - Task 08 adds data-derived protect bans. The request also carries the distinct
   active planned hero ids, so OpenDota matchup tables and the shared
   `/heroStats` baseline are fetched only for planned heroes and cached for 24
-  hours. Each matchup is compared with a log5 baseline derived from both heroes'
-  public win shares; a generally weak planned hero therefore does not make every
-  opponent look like a counter. The deviation is shrunk by the sample factor
-  `games / (games + 200)`, then multiplied by the candidate's Task 07 pick
-  likelihood (current-team picks plus player comfort) and the planned
-  preference's order importance. Matchup tables are filtered to heroes already
-  present in opponent evidence.
+  hours. At most 25 distinct planned heroes are used for matchup fetching; a
+  larger manual pool keeps all of its danger/pub evidence and receives an
+  explicit skip warning. Each matchup is compared with a log5 baseline derived
+  from both heroes' public win shares; a generally weak planned hero therefore
+  does not make every opponent look like a counter. The deviation is shrunk by
+  the sample factor `games / (games + 200)`, then multiplied by the candidate's
+  Task 07 pick likelihood (current-team picks, player comfort, and the same
+  multi-player coverage bonus as danger scoring) and the planned preference's
+  order importance. Matchup tables are filtered to heroes already present in
+  opponent evidence.
+- OpenDota's matchup table uses `games_played`/`wins` for games won by the
+  queried planned hero and covers the last 365 days. `/heroStats` `pub_pick` and
+  `pub_win` are public-game counts from a much shorter recent window (roughly
+  seven daily buckets). The baseline is therefore a recent-meta comparison
+  against a longer matchup history, not an identical time window.
 - Manual counters keep their user order and always precede matchup counters.
   Data counters show their planned hero, games, observed versus expected sample
   win share, adjusted deviation, opponent likelihood, confidence, and

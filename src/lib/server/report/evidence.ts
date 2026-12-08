@@ -40,8 +40,11 @@ import {
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_PLAYERS = 20;
-/** Five pools of five would already be 25 distinct matchup tables. */
-const MAX_PLANNED_HEROES = 25;
+/**
+ * Matchup tables are heavier than the rest of the evidence response, so a
+ * larger manual pool is clamped instead of rejecting its danger/pub evidence.
+ */
+const MAX_MATCHUP_HEROES = 25;
 
 export class EvidenceInputError extends Error {
 	constructor(message: string) {
@@ -211,7 +214,13 @@ async function collectMatchupEvidence(
 	if (input.plannedHeroIds === undefined) return undefined;
 
 	const warnings: string[] = [];
-	const plannedHeroIds = [...new Set(input.plannedHeroIds)].sort((a, b) => a - b);
+	const allPlannedHeroIds = [...new Set(input.plannedHeroIds)].sort((a, b) => a - b);
+	const plannedHeroIds = allPlannedHeroIds.slice(0, MAX_MATCHUP_HEROES);
+	if (allPlannedHeroIds.length > plannedHeroIds.length) {
+		warnings.push(
+			`Only the first ${MAX_MATCHUP_HEROES} distinct planned heroes were used for matchup fetching; ${allPlannedHeroIds.length - plannedHeroIds.length} additional id(s) were skipped. Other evidence is unchanged.`
+		);
+	}
 	const candidateHeroIds = new Set<number>();
 	for (const sample of team) candidateHeroIds.add(sample.heroId);
 	for (const player of players) {
@@ -233,9 +242,11 @@ async function collectMatchupEvidence(
 
 	let baselines: EvidenceHeroBaseline[];
 	let statsStale: boolean;
+	const fetchedAtValues: string[] = [];
 	try {
 		const stats = await options.openDota.getHeroStats();
 		statsStale = stats.stale;
+		fetchedAtValues.push(stats.fetchedAt);
 		baselines = stats.heroes.map((hero) => ({
 			heroId: hero.heroId,
 			games: hero.games,
@@ -272,6 +283,7 @@ async function collectMatchupEvidence(
 			continue;
 		}
 
+		fetchedAtValues.push(result.fetchedAt);
 		if (result.stale) {
 			matchupStale = true;
 			warnings.push(
@@ -296,16 +308,40 @@ async function collectMatchupEvidence(
 		}
 	}
 
+	const missingEnemyBaseline = [...new Set(rows.map((row) => row.enemyHeroId))].filter(
+		(heroId) => !baselineIds.has(heroId)
+	);
+	if (missingEnemyBaseline.length > 0) {
+		warnings.push(
+			`No public hero-strength baseline was returned for enemy hero id(s) ${missingEnemyBaseline.join(', ')}; those matchup rows were skipped by the protect scorer.`
+		);
+	}
+
 	const usedBaselineIds = new Set<number>([...plannedHeroIds, ...candidateHeroIds]);
 	const relevantBaselines = baselines.filter((baseline) => usedBaselineIds.has(baseline.heroId));
 
 	return {
 		rows,
 		baselines: relevantBaselines,
-		fetchedAt: now.toISOString(),
+		fetchedAt: earliestFetchedAt(fetchedAtValues, now),
 		stale: statsStale || matchupStale,
 		warnings
 	};
+}
+
+/**
+ * The matchup block is a view over cached provider rows, not a new fetch. Its
+ * timestamp is therefore the earliest underlying fetch, so repeating a report
+ * against a fresh cache returns the same value instead of falsely refreshing it.
+ */
+function earliestFetchedAt(values: readonly string[], fallback: Date): string {
+	let earliest: number | undefined;
+	for (const value of values) {
+		const parsed = Date.parse(value);
+		if (Number.isNaN(parsed)) continue;
+		if (earliest === undefined || parsed < earliest) earliest = parsed;
+	}
+	return earliest === undefined ? fallback.toISOString() : new Date(earliest).toISOString();
 }
 
 interface PlayerLoadContext {
@@ -570,11 +606,6 @@ function optionalHeroIds(value: unknown): number[] | undefined {
 	if (value === undefined || value === null) return undefined;
 	if (!Array.isArray(value)) {
 		throw new EvidenceInputError('plannedHeroIds must be an array of hero ids.');
-	}
-	if (value.length > MAX_PLANNED_HEROES) {
-		throw new EvidenceInputError(
-			`At most ${MAX_PLANNED_HEROES} planned hero ids can be requested at once.`
-		);
 	}
 
 	const ids: number[] = [];

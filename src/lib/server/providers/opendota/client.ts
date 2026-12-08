@@ -1,10 +1,10 @@
 /**
  * Small typed OpenDota HTTP client.
  *
- * It intentionally supports only the two endpoints Task 05 needs. Every call
- * has a timeout, shares a small concurrency limit, validates the payload, and
- * turns 429 responses into a typed rate-limit error so the provider can serve a
- * stale cache row instead of hammering the API.
+ * It intentionally supports only the endpoints this app needs. Every call has
+ * a timeout, shares a small concurrency limit, validates the payload, and turns
+ * 429 responses into a typed rate-limit error so the provider can serve a stale
+ * cache row instead of hammering the API.
  */
 
 import { OpenDotaError } from './errors';

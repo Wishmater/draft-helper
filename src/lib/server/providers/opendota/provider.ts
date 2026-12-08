@@ -1,10 +1,11 @@
 /**
  * Narrow server-facing OpenDota provider.
  *
- * Task 06 and later report pages only need recent player history and hero
- * constants. Both are cached as validated upstream payloads, so repeated calls
- * for the same account id do not spend the free API budget, and an upstream
- * failure can fall back to the last cached row with `stale: true`.
+ * The report pages need recent player history, hero constants, matchup tables,
+ * and the shared hero-strength baseline. All are cached as validated upstream
+ * payloads, so repeated calls for the same key do not spend the free API budget,
+ * and an upstream failure can fall back to the last cached row with
+ * `stale: true`.
  */
 
 import { getOrFetch, type CacheSource } from '../../storage/db/cache';

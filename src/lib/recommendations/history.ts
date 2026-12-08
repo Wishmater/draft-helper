@@ -43,6 +43,11 @@ export const MATCHUP_HIGH_SAMPLE_GAMES = 200;
 /** Manual preference importance: 1.0 for the first pick, then a small step. */
 export const PROTECT_IMPORTANCE_STEP = 0.15;
 export const PROTECT_MIN_IMPORTANCE = 0.4;
+/**
+ * Scales current-team pick/ban attention so it can approach the same 0-1 band
+ * as player comfort. Shared by danger scoring and protect pick likelihood.
+ */
+export const TEAM_ATTENTION_MULTIPLIER = 1.15;
 
 export const DANGER_WEIGHTS = {
 	/** Player-history weights by team relationship. */
@@ -167,7 +172,7 @@ export interface ProtectMatchupFigures {
 }
 
 export interface ProtectOpponentLikelihood {
-	/** 0..1 heuristic blending current-team picks and player comfort. */
+	/** 0..1 heuristic blending current-team picks, player comfort, and coverage. */
 	value: number;
 	teamPicks: number;
 	teamGames: number;
@@ -176,6 +181,10 @@ export interface ProtectOpponentLikelihood {
 	leagueGames: number;
 	pubGames: number;
 	playerNames: string[];
+	/** Opponent players with meaningful evidence (score >= 0.05). */
+	coveredPlayers: number;
+	/** Same multi-player coverage bonus used by Task 07 danger scoring. */
+	coverageBonus: number;
 }
 
 export interface ProtectPreferenceFigures {
@@ -396,6 +405,21 @@ function playerContribution(
 	};
 }
 
+/** Shared by danger scoring and protect likelihood so coverage means the same. */
+function playerCoverage(players: readonly { score: number }[]): {
+	covered: number;
+	bonus: number;
+} {
+	const covered = players.filter((entry) => entry.score >= 0.05).length;
+	return {
+		covered,
+		bonus: Math.min(
+			DANGER_WEIGHTS.maxCoverageBonus,
+			Math.max(0, covered - 1) * DANGER_WEIGHTS.coverageBonus
+		)
+	};
+}
+
 function teamContribution(sample: EvidenceTeamHero, now: string): DangerTeamContribution {
 	const pickRate = sample.games > 0 ? sample.picks / sample.games : 0;
 	const banRate = sample.games > 0 ? sample.bans / sample.games : 0;
@@ -404,7 +428,10 @@ function teamContribution(sample: EvidenceTeamHero, now: string): DangerTeamCont
 		recencyWeight(sample.lastBanAt, now)
 	);
 	const base =
-		(pickRate + banRate * DANGER_WEIGHTS.ban) * sampleConfidence(sample.games) * recency * 1.15;
+		(pickRate + banRate * DANGER_WEIGHTS.ban) *
+		sampleConfidence(sample.games) *
+		recency *
+		TEAM_ATTENTION_MULTIPLIER;
 
 	const headToHeadPickRate =
 		sample.headToHeadGames > 0 ? sample.headToHeadPicks / sample.headToHeadGames : 0;
@@ -454,16 +481,12 @@ export function buildDangerRecommendations(evidence: ReportEvidence): DangerReco
 			.sort((a, b) => b.score - a.score || a.playerId.localeCompare(b.playerId));
 
 		const maxPlayerScore = players.reduce((max, entry) => Math.max(max, entry.score), 0);
-		const covered = players.filter((entry) => entry.score >= 0.05).length;
-		const coverageBonus = Math.min(
-			DANGER_WEIGHTS.maxCoverageBonus,
-			Math.max(0, covered - 1) * DANGER_WEIGHTS.coverageBonus
-		);
+		const coverage = playerCoverage(players);
 		const teamScore = team?.score ?? 0;
 		const score =
 			teamScore * DANGER_WEIGHTS.teamShare +
 			maxPlayerScore * DANGER_WEIGHTS.playerShare +
-			coverageBonus;
+			coverage.bonus;
 
 		if (score <= 0) continue;
 
@@ -674,10 +697,13 @@ function opponentPickLikelihood(
 	const teamValue =
 		(teamPickRate * sampleConfidence(teamGames) * recencyWeight(team?.lastPickAt, now) +
 			headToHeadPickRate * DANGER_WEIGHTS.headToHeadPick * sampleConfidence(headToHeadGames, 1)) *
-		1.15;
+		TEAM_ATTENTION_MULTIPLIER;
 	const playerValue = Math.min(1, danger.players[0]?.score ?? 0);
+	const coverage = playerCoverage(danger.players);
 	const value = clamp(
-		teamValue * DANGER_WEIGHTS.teamShare + playerValue * DANGER_WEIGHTS.playerShare,
+		teamValue * DANGER_WEIGHTS.teamShare +
+			playerValue * DANGER_WEIGHTS.playerShare +
+			coverage.bonus,
 		0,
 		1
 	);
@@ -690,7 +716,9 @@ function opponentPickLikelihood(
 		headToHeadGames,
 		leagueGames: sum(danger.players, (entry) => entry.leagueGames),
 		pubGames: sum(danger.players, (entry) => entry.pubGames),
-		playerNames: danger.players.map((entry) => entry.playerName)
+		playerNames: danger.players.map((entry) => entry.playerName),
+		coveredPlayers: coverage.covered,
+		coverageBonus: coverage.bonus
 	};
 }
 
@@ -849,6 +877,9 @@ function protectExplanation(
 		likelihoodParts.push(
 			`${names}${suffix} with ${likelihood.leagueGames} league and ${likelihood.pubGames} pub player-game(s)`
 		);
+	}
+	if (likelihood.coveredPlayers > 1) {
+		likelihoodParts.push(`${likelihood.coveredPlayers} covered opponent players`);
 	}
 	if (likelihoodParts.length > 0) {
 		parts.push(`Opponent likelihood: ${likelihoodParts.join('; ')}.`);

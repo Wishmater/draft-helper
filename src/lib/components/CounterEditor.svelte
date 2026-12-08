@@ -193,6 +193,9 @@
 
 					<ol class="mt-2 space-y-2">
 						{#each group.counters as counter, index (counter.ruleId)}
+							{@const manualCount = group.counters.filter(
+								(entry) => entry.source === 'manual'
+							).length}
 							<li class="rounded-md border border-line-subtle bg-surface/70 p-2">
 								<div class="flex flex-wrap items-center gap-2">
 									<span
@@ -225,7 +228,7 @@
 											<button
 												type="button"
 												class={iconButtonClass}
-												disabled={index === group.counters.length - 1}
+												disabled={index === manualCount - 1}
 												aria-label={`Move ${counter.enemyHeroName} counter down against ${group.plannedHeroName}`}
 												onclick={() => store.moveCounterRule(counter.ruleId, 'down')}
 											>

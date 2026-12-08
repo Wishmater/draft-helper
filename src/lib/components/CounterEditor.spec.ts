@@ -111,7 +111,9 @@ describe('CounterEditor', () => {
 										headToHeadGames: 1,
 										leagueGames: 6,
 										pubGames: 9,
-										playerNames: ['Charlie']
+										playerNames: ['Charlie'],
+										coveredPlayers: 1,
+										coverageBonus: 0
 									},
 									preference: {
 										order: 0,
@@ -139,6 +141,14 @@ describe('CounterEditor', () => {
 		expect(body).toContain('high sample');
 		expect(body).toContain('1 manual');
 		expect(body).toContain('1 matchup data');
+
+		// The only manual counter has no later manual counter to move below,
+		// even though a data counter follows it in the same group.
+		const downLabel = 'aria-label="Move Axe counter down against Puck"';
+		const labelIndex = body.indexOf(downLabel);
+		const buttonStart = body.lastIndexOf('<button', labelIndex);
+		const buttonTag = body.slice(buttonStart, body.indexOf('>', labelIndex));
+		expect(buttonTag).toContain('disabled');
 	});
 
 	it('shows the add controls when at least one planned pick is active', () => {

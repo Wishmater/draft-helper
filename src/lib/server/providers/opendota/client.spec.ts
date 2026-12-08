@@ -271,11 +271,12 @@ describe('OpenDotaClient.getHeroMatchups', () => {
 		const fetchMock = vi.fn(() =>
 			Promise.resolve(
 				jsonResponse([
-					{ hero_id: 2, games: 20, wins: 9 },
-					{ hero_id: 3, games: 10, wins: 4 },
-					{ hero_id: 2, games: 5, wins: 3 },
-					{ hero_id: 4, games: 5, wins: 6 },
-					{ hero_id: 'bad', games: 1, wins: 1 }
+					{ hero_id: 2, games_played: 20, wins: 9 },
+					{ hero_id: 3, games_played: 10, wins: 4 },
+					{ hero_id: 2, games_played: 5, wins: 3 },
+					{ hero_id: 5, games: 6, wins: 3 },
+					{ hero_id: 4, games_played: 5, wins: 6 },
+					{ hero_id: 'bad', games_played: 1, wins: 1 }
 				])
 			)
 		);
@@ -290,7 +291,8 @@ describe('OpenDotaClient.getHeroMatchups', () => {
 		expect(result.heroId).toBe(10);
 		expect(result.matchups).toEqual([
 			{ enemyHeroId: 2, games: 25, wins: 12 },
-			{ enemyHeroId: 3, games: 10, wins: 4 }
+			{ enemyHeroId: 3, games: 10, wins: 4 },
+			{ enemyHeroId: 5, games: 6, wins: 3 }
 		]);
 		expect(result.skipped).toBe(2);
 	});

@@ -386,6 +386,46 @@ describe('buildProtectRecommendations', () => {
 		expect(likely?.explanation).toContain('Opponent likelihood:');
 	});
 
+	it('counts multi-opponent coverage in the likelihood consistently with danger scoring', () => {
+		const row = { plannedHeroId: 10, enemyHeroId: 50, games: 400, wins: 120 };
+		const single = buildProtectRecommendations(
+			protectEvidence([row], {
+				players: [
+					player('opp-1', {
+						position: 1,
+						league: [league(50, 30, 18, 'current')]
+					})
+				]
+			}),
+			[plannedRef(10)]
+		)[0];
+		const covered = buildProtectRecommendations(
+			protectEvidence([row], {
+				players: [
+					player('opp-1', {
+						position: 1,
+						league: [league(50, 30, 18, 'current')]
+					}),
+					player('opp-2', {
+						position: 2,
+						league: [league(50, 30, 18, 'current')]
+					})
+				]
+			}),
+			[plannedRef(10)]
+		)[0];
+
+		expect(single?.opponentLikelihood.coveredPlayers).toBe(1);
+		expect(single?.opponentLikelihood.coverageBonus).toBe(0);
+		expect(covered?.opponentLikelihood.coveredPlayers).toBe(2);
+		expect(covered?.opponentLikelihood.coverageBonus).toBeGreaterThan(0);
+		expect(covered?.opponentLikelihood.value).toBeGreaterThan(
+			single?.opponentLikelihood.value ?? 0
+		);
+		expect(covered?.score).toBeGreaterThan(single?.score ?? 0);
+		expect(covered?.explanation).toContain('2 covered opponent players');
+	});
+
 	it('weights the same matchup by planned preference importance', () => {
 		const fixture = protectEvidence([
 			{ plannedHeroId: 10, enemyHeroId: 50, games: 400, wins: 120 }

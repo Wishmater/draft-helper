@@ -288,9 +288,14 @@ function parseHeroConstant(value: unknown): OpenDotaHeroConstant | null {
 /**
  * Validates one `/heroes/{hero_id}/matchups` response.
  *
- * A malformed row is skipped rather than rejecting the whole table: one bad
- * enemy row must not erase every usable matchup for the planned hero. Duplicate
- * enemy ids are summed so a repeated upstream row cannot double-count.
+ * OpenDota's current source returns `games_played`; older payloads/examples
+ * sometimes call it `games`, so both are accepted while the normalized result
+ * uses one name. `hero_id` is the opposing hero and `wins` counts games won by
+ * the queried hero: the API query filters player rows by `hero_id = $1` and sums
+ * wins from that player's side. A malformed row is skipped rather than rejecting
+ * the whole table: one bad enemy row must not erase every usable matchup for the
+ * planned hero. Duplicate enemy ids are summed so a repeated row cannot
+ * double-count.
  */
 export function parseHeroMatchups(value: unknown, heroId: number): ParsedHeroMatchups {
 	if (!Array.isArray(value)) {
@@ -307,7 +312,7 @@ export function parseHeroMatchups(value: unknown, heroId: number): ParsedHeroMat
 		}
 
 		const enemyHeroId = positiveInteger(row.hero_id);
-		const games = nonNegativeInteger(row.games);
+		const games = nonNegativeInteger(row.games_played ?? row.games);
 		const wins = nonNegativeInteger(row.wins);
 		if (enemyHeroId === undefined || games === undefined || wins === undefined || wins > games) {
 			skipped += 1;

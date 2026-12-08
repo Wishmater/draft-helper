@@ -95,7 +95,12 @@ export interface HeroConstantsResult extends ParsedHeroConstants {
 	stale: boolean;
 }
 
-/** One enemy row from `/heroes/{hero_id}/matchups`. */
+/**
+ * One enemy row from `/heroes/{hero_id}/matchups`.
+ *
+ * OpenDota describes this as results for the queried hero and restricts the
+ * table to the last 365 days.
+ */
 export interface OpenDotaHeroMatchup {
 	enemyHeroId: number;
 	/** Games where the requested hero and this enemy were on opposite teams. */
@@ -110,7 +115,12 @@ export interface ParsedHeroMatchups {
 	skipped: number;
 }
 
-/** The public overall strength baseline used to normalize matchup results. */
+/**
+ * The public overall strength baseline used to normalize matchup results.
+ *
+ * OpenDota's `/heroStats` aggregates public matchmaking over a recent window
+ * (approximately seven daily buckets), unlike the 365-day matchup table.
+ */
 export interface OpenDotaHeroBaseline {
 	heroId: number;
 	/** Public matchmaking picks. */

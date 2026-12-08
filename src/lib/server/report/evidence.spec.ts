@@ -15,6 +15,7 @@ import { buildReportEvidence, validateEvidenceRequest } from './evidence';
 
 const MIGRATIONS_FOLDER = join(process.cwd(), 'drizzle');
 const T0 = new Date('2026-12-06T12:00:00.000Z');
+const T1 = new Date('2026-12-06T13:00:00.000Z');
 const MATCH_SOURCE = '8984811584';
 const PUB_MATCH_ID = 9100000001;
 
@@ -440,7 +441,7 @@ describe('buildReportEvidence', () => {
 			const second = await buildReportEvidence(request, {
 				db,
 				openDota: provider,
-				now: () => T0
+				now: () => T1
 			});
 
 			expect(getHeroMatchups.mock.calls.map(([heroId]) => heroId)).toEqual([10, 11]);
@@ -451,6 +452,116 @@ describe('buildReportEvidence', () => {
 			expect(first.matchups?.rows.some((row) => row.enemyHeroId === 99)).toBe(false);
 			expect(second.matchups?.rows).toEqual(first.matchups?.rows);
 			expect(second.matchups?.stale).toBe(false);
+			// A fresh cache repeat must not look newly fetched.
+			expect(first.matchups?.fetchedAt).toBe(T0.toISOString());
+			expect(second.matchups?.fetchedAt).toBe(T0.toISOString());
+			expect(second.fetchedAt).toBe(T1.toISOString());
+		} finally {
+			await client.close();
+		}
+	});
+
+	it('clamps matchup fetching above 25 planned heroes without losing other evidence', async () => {
+		const { client, db } = await openDatabase();
+		try {
+			await seedLeague(db);
+			const plannedHeroIds = Array.from({ length: 30 }, (_, index) => index + 1);
+			const getHeroMatchups = vi.fn((heroId: number) =>
+				Promise.resolve({
+					heroId,
+					matchups: [{ enemyHeroId: 30, games: 400, wins: 120 }],
+					skipped: 0
+				})
+			);
+			const getHeroStats = vi.fn(() =>
+				Promise.resolve({
+					heroes: plannedHeroIds.map((heroId) => ({
+						heroId,
+						games: 10_000,
+						wins: 5_000
+					})),
+					skipped: 0
+				})
+			);
+			const provider = new DefaultOpenDotaProvider({
+				client: fakeClient({ getHeroMatchups, getHeroStats }),
+				cache: createMemoryCacheStore(),
+				now: () => T0
+			});
+
+			const evidence = await buildReportEvidence(
+				{
+					contextSourceId: 'season-a',
+					opponentTeamSourceId: 'opp-team',
+					plannedHeroIds,
+					players: [
+						{
+							playerId: 'opp-1',
+							side: 'opponent',
+							name: 'Opp Player',
+							position: 2,
+							teamSourceId: 'opp-team',
+							openDotaAccountId: 2000
+						}
+					]
+				},
+				{ db, openDota: provider, now: () => T0 }
+			);
+
+			expect(getHeroMatchups).toHaveBeenCalledTimes(25);
+			expect(getHeroMatchups.mock.calls.map(([heroId]) => heroId)).toEqual(
+				plannedHeroIds.slice(0, 25)
+			);
+			expect(evidence.matchups?.rows).toHaveLength(25);
+			expect(evidence.players[0]?.league).toHaveLength(1);
+			expect(evidence.team.length).toBeGreaterThan(0);
+			expect(evidence.warnings.join(' ')).toContain('additional id(s) were skipped');
+		} finally {
+			await client.close();
+		}
+	});
+
+	it('warns when an opponent hero has matchup rows but no strength baseline', async () => {
+		const { client, db } = await openDatabase();
+		try {
+			await seedLeague(db);
+			const provider = new DefaultOpenDotaProvider({
+				client: fakeClient({
+					getHeroStats: () =>
+						Promise.resolve({
+							heroes: [{ heroId: 10, games: 10_000, wins: 4_400 }],
+							skipped: 0
+						})
+				}),
+				cache: createMemoryCacheStore(),
+				now: () => T0
+			});
+
+			const evidence = await buildReportEvidence(
+				{
+					contextSourceId: 'season-a',
+					opponentTeamSourceId: 'opp-team',
+					plannedHeroIds: [10],
+					players: [
+						{
+							playerId: 'opp-1',
+							side: 'opponent',
+							name: 'Opp Player',
+							position: 2,
+							teamSourceId: 'opp-team',
+							openDotaAccountId: 2000
+						}
+					]
+				},
+				{ db, openDota: provider, now: () => T0 }
+			);
+
+			expect(evidence.matchups?.rows).toEqual([
+				{ plannedHeroId: 10, enemyHeroId: 30, games: 400, wins: 120 }
+			]);
+			expect(evidence.matchups?.baselines).toEqual([{ heroId: 10, games: 10_000, wins: 4_400 }]);
+			expect(evidence.warnings.join(' ')).toContain('enemy hero id(s) 30');
+			expect(evidence.players[0]?.league).toHaveLength(1);
 		} finally {
 			await client.close();
 		}
@@ -553,12 +664,12 @@ describe('buildReportEvidence', () => {
 		expect(() => validateEvidenceRequest({ plannedHeroIds: [0], players: [] })).toThrow(
 			/planned hero id/
 		);
-		expect(() =>
+		expect(
 			validateEvidenceRequest({
-				plannedHeroIds: Array.from({ length: 26 }, (_, i) => i + 1),
+				plannedHeroIds: Array.from({ length: 30 }, (_, i) => i + 1),
 				players: []
-			})
-		).toThrow(/At most 25/);
+			}).plannedHeroIds
+		).toEqual(Array.from({ length: 30 }, (_, i) => i + 1));
 	});
 
 	it('validates ids, sides, positions, and account ids', () => {
