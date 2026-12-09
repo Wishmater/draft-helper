@@ -21,7 +21,7 @@
 		Skip to content
 	</a>
 
-	<header class="sticky top-0 z-20 border-b border-line-subtle bg-page/85 backdrop-blur">
+	<header class="sticky top-0 z-20 border-b border-line-subtle bg-page backdrop-blur">
 		<div class="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
 			<div class="flex items-center gap-3">
 				<a

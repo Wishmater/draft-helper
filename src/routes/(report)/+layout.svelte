@@ -107,7 +107,7 @@
 		</div>
 	</section>
 {:else}
-	<header class="sticky top-16 z-10 border-b border-line-subtle bg-page/90 backdrop-blur">
+	<header class="sticky top-16 z-10 border-b border-line-subtle bg-page backdrop-blur">
 		<div class="mx-auto max-w-6xl px-4 sm:px-6">
 			<div class="flex flex-wrap items-center gap-x-3 gap-y-2 py-2">
 				<span class={badgeGoldClass}>{report.contextLabel}</span>
