@@ -509,7 +509,7 @@ npm run db:migrate   # apply migrations to PGlite locally or Neon when selected
 
 ## Layout
 
-- `src/routes/` — layout, the workspace/report page, and the narrow GGD2L import and league-sync endpoints
+- `src/routes/` — layout, the tabbed workspace/report pages, and the narrow GGD2L import and league-sync endpoints
 - `src/lib/components/` — GGD2L import, roster, hero-pool, and counter editors plus shared styles
 - `src/lib/domain/` — normalized provider/import/league types, global workspace schema, local hero catalogue
 - `src/lib/recommendations/` — pure manual resolution and the manual report view model
